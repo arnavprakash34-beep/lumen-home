@@ -1,13 +1,12 @@
-@file:OptIn(ExperimentalFoundationApi::class)
-
 package com.arnav.lumen
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -19,15 +18,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -55,123 +54,208 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 typealias Launcher = (AppInfo, Rect) -> Unit
+typealias DrawerProgress = Animatable<Float, AnimationVector1D>
+
+private val DrawerSpring = spring<Float>(dampingRatio = 0.86f, stiffness = 380f)
 
 @Composable
 fun LauncherRoot(store: LauncherStore, homePresses: SharedFlow<Unit>) {
     val ctx = LocalContext.current
     val view = LocalView.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    var drawerOpen by remember { mutableStateOf(false) }
+    val drawer = remember { Animatable(0f) }
     var searchFirst by remember { mutableStateOf(false) }
     var editOpen by remember { mutableStateOf(false) }
+    var folder by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var dragging by remember { mutableStateOf(false) }
+    var screen by remember { mutableStateOf(IntSize.Zero) }
     val pager = rememberPagerState(pageCount = { store.pages.size })
     val night = store.adaptiveTint && rememberIsNight()
+    val clock = remember { WallpaperClock() }
+
+    LaunchedEffect(store.motion) {
+        if (!store.motion) return@LaunchedEffect
+        val base = clock.time
+        val start = withFrameNanos { it }
+        while (true) withFrameNanos { clock.time = base + (it - start) / 1_000_000_000f }
+    }
+    LaunchedEffect(pager) {
+        val shift = with(density) { 70.dp.toPx() }
+        snapshotFlow { pager.currentPage + pager.currentPageOffsetFraction }.collect { clock.parallax = -it * shift }
+    }
+
+    fun openDrawer(search: Boolean) { searchFirst = search; scope.launch { drawer.animateTo(1f, DrawerSpring) } }
+    fun closeDrawer() { searchFirst = false; scope.launch { drawer.animateTo(0f, DrawerSpring) } }
+    fun settleDrawer(velocity: Float) {
+        val target = when {
+            velocity < -900f -> 1f
+            velocity > 900f -> 0f
+            drawer.value > 0.4f -> 1f
+            else -> 0f
+        }
+        val h = screen.height.coerceAtLeast(1)
+        scope.launch { drawer.animateTo(target, DrawerSpring, initialVelocity = -velocity / h) }
+    }
 
     val launch: Launcher = { app, from ->
         store.recordLaunch(app.key)
         AppActions.launch(ctx, view, app, from)
-        drawerOpen = false
-        searchFirst = false
+        scope.launch { delay(350); drawer.snapTo(0f); folder = null; searchFirst = false }
     }
 
     LaunchedEffect(Unit) {
         homePresses.collect {
-            if (drawerOpen || editOpen) { drawerOpen = false; editOpen = false; searchFirst = false }
+            if (drawer.value > 0f || editOpen || folder != null) { closeDrawer(); editOpen = false; folder = null }
             else pager.animateScrollToPage(0)
         }
     }
-    // A launcher never closes itself on Back; overlays register their own handlers.
-    BackHandler(enabled = true) { }
+    BackHandler(enabled = true) { if (drawer.value > 0f) closeDrawer(); editOpen = false; folder = null }
 
-    CompositionLocalProvider(LocalGlass provides GlassSpec(store.glass, night)) {
-        Box(Modifier.fillMaxSize()) {
-            val scrim by animateColorAsState(
-                if (night) Color.Black.copy(alpha = 0.32f) else Color.Black.copy(alpha = 0.06f), label = "scrim"
-            )
-            Box(Modifier.fillMaxSize().background(scrim))
-
-            val dimmed = drawerOpen || editOpen
-            val scale by animateFloatAsState(
-                if (dimmed) 0.92f else 1f,
-                spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow), label = "homeScale"
-            )
-            val alpha by animateFloatAsState(if (drawerOpen) 0f else 1f, tween(220), label = "homeAlpha")
+    val wallSpec = WallSpec(store.wall, night, clock, screen)
+    CompositionLocalProvider(
+        LocalGlass provides GlassSpec(store.glass, night),
+        LocalWall provides wallSpec,
+    ) {
+        Box(Modifier.fillMaxSize().onSizeChanged { screen = it }) {
+            if (store.wall != WallStyle.SYSTEM) {
+                Canvas(Modifier.fillMaxSize()) { drawWallpaper(wallSpec, Offset.Zero) }
+            } else {
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (night) 0.32f else 0.06f)))
+            }
 
             Column(
                 Modifier
                     .fillMaxSize()
-                    .graphicsLayer { scaleX = scale; scaleY = scale; this.alpha = alpha }
+                    .graphicsLayer {
+                        val p = drawer.value
+                        val s = 1f - 0.07f * p
+                        scaleX = s; scaleY = s
+                        alpha = 1f - 0.8f * p
+                        renderEffect = if (Build.VERSION.SDK_INT >= 31 && p > 0.01f) BlurEffect(p * 70f, p * 70f, TileMode.Clamp) else null
+                    }
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .pointerInput(Unit) {
-                        var total = 0f
+                    .pointerInput(dragging) {
+                        if (dragging) return@pointerInput
+                        val vt = VelocityTracker()
+                        var pull = 0f
                         detectVerticalDragGestures(
-                            onDragStart = { total = 0f },
+                            onDragStart = { vt.resetTracking(); pull = 0f },
                             onDragEnd = {
-                                if (total < -120f) { searchFirst = false; drawerOpen = true }
-                                else if (total > 120f) { searchFirst = true; drawerOpen = true }
+                                val v = vt.calculateVelocity().y
+                                if (drawer.value > 0f) settleDrawer(v) else if (pull > 140f) openDrawer(true)
                             },
-                        ) { _, dy -> total += dy }
+                            onDragCancel = { settleDrawer(0f) },
+                        ) { change, dy ->
+                            vt.addPosition(change.uptimeMillis, change.position)
+                            if (dy < 0f || drawer.value > 0f) {
+                                val next = (drawer.value - dy / size.height * 1.3f).coerceIn(0f, 1f)
+                                scope.launch { drawer.snapTo(next) }
+                            } else pull += dy
+                            change.consume()
+                        }
                     }
             ) {
                 HorizontalPager(
                     state = pager,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     beyondViewportPageCount = 1,
+                    userScrollEnabled = !dragging,
                 ) { page ->
-                    HomePage(store, page, onLaunch = launch, onCustomize = { editOpen = true })
+                    Box(
+                        Modifier.fillMaxSize().graphicsLayer {
+                            val off = (pager.currentPage - page) + pager.currentPageOffsetFraction
+                            val a = abs(off).coerceIn(0f, 1f)
+                            val s = 1f - 0.10f * a
+                            scaleX = s; scaleY = s
+                            alpha = 1f - 0.55f * a
+                            rotationY = off * 10f
+                            cameraDistance = 14f * density.density
+                        }
+                    ) {
+                        HomePage(
+                            store = store,
+                            page = page,
+                            onLaunch = launch,
+                            onCustomize = { editOpen = true },
+                            onOpenFolder = { key -> folder = page to key },
+                            onDragging = { dragging = it },
+                        )
+                    }
                 }
                 PageDots(pager)
                 Dock(store, launch)
             }
 
-            AnimatedVisibility(
-                visible = drawerOpen,
-                enter = slideInVertically(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)) { it / 3 } + fadeIn(),
-                exit = slideOutVertically { it / 3 } + fadeOut(),
-            ) {
+            val drawerVisible by remember { derivedStateOf { drawer.value > 0.002f } }
+            if (drawerVisible) {
                 AppDrawer(
                     store = store,
+                    progress = drawer,
                     focusSearch = searchFirst,
                     currentPage = pager.currentPage,
                     onLaunch = launch,
-                    onClose = { drawerOpen = false; searchFirst = false },
+                    onClose = { closeDrawer() },
+                    onSettle = { v -> settleDrawer(v) },
                 )
+            }
+
+            folder?.let { (page, key) ->
+                FolderOverlay(store, page, key, onLaunch = launch, onClose = { folder = null })
             }
 
             AnimatedVisibility(
                 visible = editOpen,
-                enter = slideInVertically { it / 2 } + fadeIn(),
+                enter = slideInVertically(spring(dampingRatio = 0.8f, stiffness = 400f)) { it / 2 } + fadeIn(),
                 exit = slideOutVertically { it / 2 } + fadeOut(),
             ) {
                 CustomizePanel(
@@ -185,136 +269,337 @@ fun LauncherRoot(store: LauncherStore, homePresses: SharedFlow<Unit>) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Home page with drag-to-rearrange and folders
+// ---------------------------------------------------------------------------
+
 @Composable
-private fun HomePage(store: LauncherStore, page: Int, onLaunch: Launcher, onCustomize: () -> Unit) {
+private fun HomePage(
+    store: LauncherStore,
+    page: Int,
+    onLaunch: Launcher,
+    onCustomize: () -> Unit,
+    onOpenFolder: (String) -> Unit,
+    onDragging: (Boolean) -> Unit,
+) {
     val ctx = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val items = store.pages.getOrNull(page).orEmpty().filter { store.byKey.containsKey(it.key) }
-    val (placed, _) = remember(items) { pack(items) }
+    val items = store.pages.getOrNull(page).orEmpty().filter { store.isValid(it) }
+    val placed = remember(items) { pack(items).first }
+    val placedNow by rememberUpdatedState(placed)
+    val itemsNow by rememberUpdatedState(items)
+
+    var dragKey by remember { mutableStateOf<String?>(null) }
+    var dragPos by remember { mutableStateOf(Offset.Zero) }
+    var grab by remember { mutableStateOf(Offset.Zero) }
+    var folderTarget by remember { mutableStateOf<String?>(null) }
+    var lastHover by remember { mutableStateOf<String?>(null) }
+    var menuKey by remember { mutableStateOf<String?>(null) }
+    var gridOrigin by remember { mutableStateOf(Offset.Zero) }
+
+    val settle = remember { Animatable(1f) }
+    LaunchedEffect(store.resumeTick) {
+        settle.snapTo(0.95f)
+        settle.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 260f))
+    }
+    val wobble by rememberInfiniteTransition(label = "wobble").animateFloat(
+        -1.6f, 1.6f, infiniteRepeatable(tween(140, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "wobbleAngle",
+    )
 
     Box(
-        Modifier
-            .fillMaxSize()
-            .pointerInput(page) {
-                detectTapGestures(onLongPress = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onCustomize()
-                })
-            }
+        Modifier.fillMaxSize().pointerInput(page) {
+            detectTapGestures(onLongPress = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onCustomize()
+            })
+        }
     ) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-            if (page == 0) ClockCard(Modifier.padding(top = 14.dp, bottom = 10.dp))
-            else Box(Modifier.height(18.dp))
-            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-                val cellW = maxWidth / GRID_COLS
-                val cellH = 104.dp
-                placed.forEach { p ->
-                    key(p.item.key) {
-                        val x by animateDpAsState(cellW * p.col, spring(dampingRatio = 0.7f), label = "x")
-                        val y by animateDpAsState(cellH * p.row, spring(dampingRatio = 0.7f), label = "y")
-                        val app = store.byKey[p.item.key]
-                        if (app != null) Box(
-                            Modifier.offset(x, y).size(cellW * p.span, cellH * p.span),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AppIcon(
-                                app = app,
-                                big = p.item.big,
-                                showLabel = store.showLabels,
-                                onClick = { r -> onLaunch(app, r) },
-                            ) { dismiss ->
-                                MenuRow(if (p.item.big) "Make small" else "Make large") { store.toggleBig(page, app.key); dismiss() }
-                                MenuRow("Move earlier") { store.move(page, app.key, -1); dismiss() }
-                                MenuRow("Move later") { store.move(page, app.key, 1); dismiss() }
-                                if (page > 0) MenuRow("Move to previous page") { store.moveToPage(page, app.key, page - 1); dismiss() }
-                                MenuRow("Move to next page") { store.moveToPage(page, app.key, page + 1); dismiss() }
-                                if (app.key !in store.dock) MenuRow("Pin to dock") { store.addToDock(app.key); dismiss() }
-                                MenuRow("Remove from home") { store.removeFromHome(page, app.key); dismiss() }
-                                MenuRow("App info") { AppActions.appInfo(ctx, app.pkg); dismiss() }
-                                MenuRow("Uninstall") { AppActions.uninstall(ctx, app.pkg); dismiss() }
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+                .onGloballyPositioned { gridOrigin = it.positionInRoot() }
+                .graphicsLayer { scaleX = settle.value; scaleY = settle.value }
+        ) {
+            val cellW = maxWidth / GRID_COLS
+            val cellH = maxHeight / ROWS
+            val cwPx = constraints.maxWidth / GRID_COLS.toFloat()
+            val chPx = constraints.maxHeight / ROWS.toFloat()
+
+            fun onMove() {
+                val k = dragKey ?: return
+                val dragged = itemsNow.firstOrNull { it.key == k } ?: return
+                val col = (dragPos.x / cwPx).toInt().coerceIn(0, GRID_COLS - 1)
+                val row = (dragPos.y / chPx).toInt().coerceIn(0, ROWS - 1)
+                val hover = placedNow.firstOrNull {
+                    it.item.key != k && col in it.col until it.col + it.item.w && row in it.row until it.row + it.item.h
+                }
+                if (hover != null && dragged.kind == Kind.APP && hover.item.w == 1 &&
+                    (hover.item.kind == Kind.APP || hover.item.kind == Kind.FOLDER)
+                ) {
+                    val center = Offset((hover.col + 0.5f) * cwPx, (hover.row + 0.42f) * chPx)
+                    if ((dragPos - center).getDistance() < min(cwPx, chPx) * 0.26f) {
+                        if (folderTarget != hover.item.key) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        folderTarget = hover.item.key
+                        return
+                    }
+                }
+                folderTarget = null
+                if (hover == null) { lastHover = null; return }
+                if (hover.item.key != lastHover) {
+                    lastHover = hover.item.key
+                    val idx = itemsNow.indexOfFirst { it.key == hover.item.key }
+                    if (idx >= 0) store.moveTo(page, k, idx)
+                }
+            }
+
+            fun onDrop() {
+                val k = dragKey ?: return
+                folderTarget?.let { store.mergeIntoFolder(page, k, it) }
+                dragKey = null; folderTarget = null; lastHover = null
+                onDragging(false)
+            }
+
+            placed.forEach { p ->
+                key(p.item.key) {
+                    val item = p.item
+                    val x by animateDpAsState(cellW * p.col, spring(dampingRatio = 0.72f, stiffness = 420f), label = "x")
+                    val y by animateDpAsState(cellH * p.row, spring(dampingRatio = 0.72f, stiffness = 420f), label = "y")
+                    val rootPos = remember { mutableStateOf(Offset.Zero) }
+                    var pressed by remember { mutableStateOf(false) }
+                    var bounds by remember { mutableStateOf(Rect.Zero) }
+                    val isDragged = dragKey == item.key
+                    val press by animateFloatAsState(
+                        if (pressed) 0.9f else if (folderTarget == item.key) 1.12f else 1f,
+                        spring(dampingRatio = 0.45f, stiffness = 420f), label = "press",
+                    )
+                    Box(
+                        Modifier
+                            .offset(x, y)
+                            .size(cellW * item.w, cellH * item.h)
+                            .onGloballyPositioned { rootPos.value = it.positionInRoot(); bounds = it.boundsInWindow() }
+                            .graphicsLayer {
+                                alpha = if (isDragged) 0f else 1f
+                                scaleX = press; scaleY = press
+                                rotationZ = if (dragKey != null && !isDragged && item.kind != Kind.WIDGET) wobble * (if (p.col % 2 == 0) 1f else -1f) else 0f
+                            }
+                            .itemGestures(
+                                key = item.key,
+                                onPress = { pressed = it },
+                                onTap = {
+                                    when (item.kind) {
+                                        Kind.APP -> store.byKey[item.key]?.let { onLaunch(it, bounds) }
+                                        Kind.FOLDER -> onOpenFolder(item.key)
+                                        Kind.WIDGET -> Unit
+                                    }
+                                },
+                                onLift = { local ->
+                                    menuKey = null
+                                    dragKey = item.key
+                                    grab = local
+                                    dragPos = rootPos.value + local - gridOrigin
+                                    lastHover = null
+                                    onDragging(true)
+                                },
+                                onDrag = { local ->
+                                    dragPos = rootPos.value + local - gridOrigin
+                                    onMove()
+                                },
+                                onRelease = { moved ->
+                                    if (moved) onDrop()
+                                    else {
+                                        dragKey = null; folderTarget = null; onDragging(false)
+                                        menuKey = item.key
+                                    }
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ItemContent(store, item, cellW, cellH)
+                        LumenMenu(expanded = menuKey == item.key, onDismiss = { menuKey = null }, title = itemTitle(store, item)) { dismiss ->
+                            when (item.kind) {
+                                Kind.APP -> {
+                                    val app = store.byKey[item.key]
+                                    MenuRow(if (item.w > 1) "Make small" else "Make large") { store.toggleBig(page, item.key); dismiss() }
+                                    if (item.key !in store.dock) MenuRow("Pin to dock") { store.addToDock(item.key); dismiss() }
+                                    MenuRow("Move to next page") { store.moveToPage(page, item.key, page + 1); dismiss() }
+                                    MenuRow("Remove from home") { store.remove(page, item.key); dismiss() }
+                                    if (app != null) {
+                                        MenuRow("App info") { AppActions.appInfo(ctx, app.pkg); dismiss() }
+                                        MenuRow("Uninstall") { AppActions.uninstall(ctx, app.pkg); dismiss() }
+                                    }
+                                }
+                                Kind.FOLDER -> {
+                                    MenuRow("Open") { onOpenFolder(item.key); dismiss() }
+                                    MenuRow("Move to next page") { store.moveToPage(page, item.key, page + 1); dismiss() }
+                                    MenuRow("Remove folder") { store.remove(page, item.key); dismiss() }
+                                }
+                                Kind.WIDGET -> {
+                                    MenuRow("Move to next page") { store.moveToPage(page, item.key, page + 1); dismiss() }
+                                    MenuRow("Remove widget") { store.remove(page, item.key); dismiss() }
+                                }
                             }
                         }
                     }
                 }
-                if (placed.isEmpty() && page > 0) {
-                    Text(
-                        "Empty page. Long-press an app in the drawer to add it here.",
-                        style = LabelStyle.copy(fontSize = 13.sp),
-                        modifier = Modifier.align(Alignment.Center).padding(32.dp),
-                    )
+            }
+
+            // The lifted item follows the finger.
+            dragKey?.let { k ->
+                val item = items.firstOrNull { it.key == k }
+                if (item != null) {
+                    Box(
+                        Modifier
+                            .offset { IntOffset((dragPos.x - grab.x).roundToInt(), (dragPos.y - grab.y).roundToInt()) }
+                            .size(cellW * item.w, cellH * item.h)
+                            .graphicsLayer { scaleX = 1.1f; scaleY = 1.1f; alpha = 0.95f },
+                        contentAlignment = Alignment.Center,
+                    ) { ItemContent(store, item, cellW, cellH) }
                 }
+            }
+
+            if (placed.isEmpty()) {
+                Text(
+                    "Empty page. Long-press an app in the drawer to add it here.",
+                    style = LabelStyle.copy(fontSize = 13.sp),
+                    modifier = Modifier.align(Alignment.Center).padding(32.dp),
+                )
             }
         }
         StickerLayer(store, page)
     }
 }
 
-@Composable
-fun AppIcon(
-    app: AppInfo,
-    big: Boolean,
-    showLabel: Boolean,
-    onClick: (Rect) -> Unit,
-    menu: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit,
-) {
-    var menuOpen by remember { mutableStateOf(false) }
-    var bounds by remember { mutableStateOf(Rect.Zero) }
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val haptic = LocalHapticFeedback.current
-    val scale by animateFloatAsState(
-        if (pressed || menuOpen) 0.86f else 1f,
-        spring(dampingRatio = 0.45f, stiffness = 420f), label = "press"
-    )
-    val size = if (big) 128.dp else 58.dp
+private fun itemTitle(store: LauncherStore, item: HomeItem) = when (item.kind) {
+    Kind.APP -> store.byKey[item.key]?.label ?: ""
+    Kind.FOLDER -> item.title.ifBlank { "Folder" }
+    Kind.WIDGET -> Widgets.label(item.key)
+}
 
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale },
-    ) {
-        Box {
-            Image(
-                bitmap = app.icon,
-                contentDescription = app.label,
-                modifier = Modifier
-                    .size(size)
-                    .onGloballyPositioned { bounds = it.boundsInWindow() }
-                    .shadow(if (big) 14.dp else 8.dp, IconShape)
-                    .clip(IconShape)
-                    .combinedClickable(
-                        interactionSource = interaction,
-                        indication = null,
-                        onClick = { onClick(bounds) },
-                        onLongClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            menuOpen = true
-                        },
-                    ),
-            )
-            DropdownMenu(
-                expanded = menuOpen,
-                onDismissRequest = { menuOpen = false },
-                shape = RoundedCornerShape(22.dp),
-                containerColor = Color(0xF0262A33),
-            ) {
-                Text(
-                    app.label,
-                    color = Color.White.copy(alpha = 0.6f),
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                )
-                this.menu { menuOpen = false }
+@Composable
+private fun ItemContent(store: LauncherStore, item: HomeItem, cellW: Dp, cellH: Dp) {
+    val unit = min(cellW.value, cellH.value * 0.8f)
+    val small = (unit * 0.64f).coerceAtMost(64f).dp
+    when (item.kind) {
+        Kind.WIDGET -> WidgetView(item.key)
+        Kind.APP -> {
+            val app = store.byKey[item.key]
+            if (app != null) {
+                val size = if (item.w > 1) (unit * 2f * 0.70f).dp else small
+                AppGlyph(app.label, store.showLabels, size) {
+                    Image(app.icon, app.label, Modifier.fillMaxSize())
+                }
             }
+        }
+        Kind.FOLDER -> {
+            AppGlyph(item.title.ifBlank { "Folder" }, store.showLabels, small, glass = true) {
+                val kids = item.children.mapNotNull { store.byKey[it] }.take(4)
+                Column(Modifier.fillMaxSize().padding(small * 0.14f), verticalArrangement = Arrangement.SpaceBetween) {
+                    for (r in 0 until 2) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        for (c in 0 until 2) {
+                            val a = kids.getOrNull(r * 2 + c)
+                            Box(Modifier.size(small * 0.33f).clip(RoundedCornerShape(30)).background(Color.White.copy(alpha = 0.08f))) {
+                                if (a != null) Image(a.icon, null, Modifier.fillMaxSize())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AppGlyph(label: String, showLabel: Boolean, size: Dp, glass: Boolean = false, content: @Composable () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        if (glass) {
+            GlassBox(Modifier.size(size), IconShape, blur = 14.dp) { content() }
+        } else {
+            Box(Modifier.size(size).shadow(if (size > 80.dp) 14.dp else 8.dp, IconShape).clip(IconShape)) { content() }
         }
         if (showLabel) {
             Text(
-                app.label,
+                label,
                 style = LabelStyle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 6.dp).widthIn(max = size + 18.dp),
+                modifier = Modifier.padding(top = 5.dp).widthIn(max = size + 22.dp),
             )
         }
+    }
+}
+
+/**
+ * Tap, or long-press to lift. After lifting, moving drags the item; letting go
+ * without moving opens its menu instead.
+ */
+@Composable
+fun Modifier.itemGestures(
+    key: Any,
+    onPress: (Boolean) -> Unit,
+    onTap: () -> Unit,
+    onLift: (Offset) -> Unit,
+    onDrag: (Offset) -> Unit,
+    onRelease: (moved: Boolean) -> Unit,
+): Modifier {
+    val press by rememberUpdatedState(onPress)
+    val tap by rememberUpdatedState(onTap)
+    val lift by rememberUpdatedState(onLift)
+    val move by rememberUpdatedState(onDrag)
+    val release by rememberUpdatedState(onRelease)
+    val haptic = LocalHapticFeedback.current
+    return pointerInput(key) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            down.consume()
+            press(true)
+            var result = 0 // 0 cancelled, 1 tap, 2 long press
+            try {
+                withTimeout(viewConfiguration.longPressTimeoutMillis) {
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (c.changedToUp()) {
+                            if (!c.isConsumed) { result = 1; c.consume() }
+                            break
+                        }
+                        if (c.isConsumed || (c.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                    }
+                }
+            } catch (_: PointerEventTimeoutCancellationException) {
+                result = 2
+            }
+            press(false)
+            when (result) {
+                1 -> tap()
+                2 -> {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    lift(down.position)
+                    var moved = false
+                    var travel = 0f
+                    drag(down.id) { c ->
+                        travel += c.positionChange().getDistance()
+                        if (travel > viewConfiguration.touchSlop) moved = true
+                        move(c.position)
+                        c.consume()
+                    }
+                    release(moved)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LumenMenu(expanded: Boolean, onDismiss: () -> Unit, title: String, content: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(22.dp),
+        containerColor = Color(0xF0262A33),
+    ) {
+        Text(title, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+        this.content(onDismiss)
     }
 }
 
@@ -323,22 +608,48 @@ fun MenuRow(text: String, onClick: () -> Unit) {
     DropdownMenuItem(text = { Text(text, color = Color.White, fontSize = 15.sp) }, onClick = onClick)
 }
 
+/** A plain app icon with press bounce, tap and a long-press menu (dock, drawer, folders). */
+@Composable
+fun AppIcon(
+    app: AppInfo,
+    showLabel: Boolean,
+    onClick: (Rect) -> Unit,
+    size: Dp = 58.dp,
+    menu: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    var pressed by remember { mutableStateOf(false) }
+    var bounds by remember { mutableStateOf(Rect.Zero) }
+    val scale by animateFloatAsState(
+        if (pressed || menuOpen) 0.86f else 1f, spring(dampingRatio = 0.45f, stiffness = 420f), label = "press",
+    )
+    Box(
+        Modifier
+            .onGloballyPositioned { bounds = it.boundsInWindow() }
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .itemGestures(
+                key = app.key,
+                onPress = { pressed = it },
+                onTap = { onClick(bounds) },
+                onLift = { },
+                onDrag = { },
+                onRelease = { menuOpen = true },
+            )
+    ) {
+        AppGlyph(app.label, showLabel, size) { Image(app.icon, app.label, Modifier.fillMaxSize()) }
+        LumenMenu(menuOpen, { menuOpen = false }, app.label) { dismiss -> menu(dismiss) }
+    }
+}
+
 @Composable
 private fun PageDots(pager: PagerState) {
     if (pager.pageCount <= 1) { Box(Modifier.height(10.dp)); return }
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.Center,
-    ) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.Center) {
         repeat(pager.pageCount) { i ->
             val active = i == pager.currentPage
             val w by animateDpAsState(if (active) 18.dp else 6.dp, spring(dampingRatio = 0.6f), label = "dot")
             Box(
-                Modifier
-                    .padding(horizontal = 3.dp)
-                    .height(6.dp)
-                    .width(w)
-                    .clip(CircleShape)
+                Modifier.padding(horizontal = 3.dp).height(6.dp).width(w).clip(CircleShape)
                     .background(Color.White.copy(alpha = if (active) 0.95f else 0.45f))
             )
         }
@@ -349,21 +660,17 @@ private fun PageDots(pager: PagerState) {
 private fun Dock(store: LauncherStore, onLaunch: Launcher) {
     val ctx = LocalContext.current
     val apps = store.dock.mapNotNull { store.byKey[it] }
-    Box(
-        Modifier
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-            .fillMaxWidth()
-            .height(92.dp)
-            .glass(RoundedCornerShape(34.dp)),
-        contentAlignment = Alignment.Center,
+    GlassBox(
+        Modifier.padding(horizontal = 14.dp, vertical = 10.dp).fillMaxWidth().height(94.dp),
+        RoundedCornerShape(34.dp),
     ) {
         if (apps.isEmpty()) {
-            Text("Long-press an app in the drawer to pin it here", style = LabelStyle)
+            Text("Long-press an app in the drawer to pin it here", style = LabelStyle, modifier = Modifier.align(Alignment.Center))
         } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                 apps.forEach { app ->
                     key(app.key) {
-                        AppIcon(app, big = false, showLabel = false, onClick = { r -> onLaunch(app, r) }) { dismiss ->
+                        AppIcon(app, showLabel = false, onClick = { r -> onLaunch(app, r) }) { dismiss ->
                             MenuRow("Remove from dock") { store.removeFromDock(app.key); dismiss() }
                             MenuRow("App info") { AppActions.appInfo(ctx, app.pkg); dismiss() }
                         }
@@ -374,14 +681,16 @@ private fun Dock(store: LauncherStore, onLaunch: Launcher) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Stickers
+// ---------------------------------------------------------------------------
+
 @Composable
 private fun StickerLayer(store: LauncherStore, page: Int) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val w = constraints.maxWidth.toFloat()
         val h = constraints.maxHeight.toFloat()
-        store.stickers.filter { it.page == page }.forEach { s ->
-            key(s.id) { StickerView(s, w, h, store) }
-        }
+        store.stickers.filter { it.page == page }.forEach { s -> key(s.id) { StickerView(s, w, h, store) } }
     }
 }
 
@@ -391,13 +700,11 @@ private fun StickerView(s: Sticker, w: Float, h: Float, store: LauncherStore) {
     var popped by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
     val sway by rememberInfiniteTransition(label = "sway").animateFloat(
-        initialValue = -5f, targetValue = 5f,
-        animationSpec = infiniteRepeatable(tween(1900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "swayAngle",
+        -5f, 5f, infiniteRepeatable(tween(1900, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "swayAngle",
     )
     val pop by animateFloatAsState(
         if (popped) 1.35f else 1f, spring(dampingRatio = 0.3f, stiffness = 500f),
-        finishedListener = { popped = false }, label = "pop"
+        finishedListener = { popped = false }, label = "pop",
     )
     Text(
         s.emoji,
@@ -406,19 +713,14 @@ private fun StickerView(s: Sticker, w: Float, h: Float, store: LauncherStore) {
             .offset { IntOffset(pos.x.roundToInt(), pos.y.roundToInt()) }
             .graphicsLayer { rotationZ = sway; scaleX = pop; scaleY = pop }
             .pointerInput(s.id) {
-                detectDragGestures(
-                    onDragEnd = {
-                        store.moveSticker(s.id, (pos.x / w).coerceIn(0f, 0.88f), (pos.y / h).coerceIn(0f, 0.9f))
-                    }
-                ) { change, drag -> change.consume(); pos += drag }
+                detectDragGestures(onDragEnd = {
+                    store.moveSticker(s.id, (pos.x / w).coerceIn(0f, 0.88f), (pos.y / h).coerceIn(0f, 0.9f))
+                }) { change, drag -> change.consume(); pos += drag }
             }
             .pointerInput(s.id) {
                 detectTapGestures(
                     onTap = { popped = true },
-                    onLongPress = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        store.removeSticker(s.id)
-                    },
+                    onLongPress = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); store.removeSticker(s.id) },
                 )
             },
     )

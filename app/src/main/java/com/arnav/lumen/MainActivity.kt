@@ -29,7 +29,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         // Picks up installs and uninstalls whenever the home screen comes back.
+        store.resumeTick++
         lifecycleScope.launch { store.refreshApps() }
+        lifecycleScope.launch { WeatherHub.refresh(applicationContext) }
+        lifecycleScope.launch { CalendarHub.refresh(applicationContext) }
+        MusicHub.start(applicationContext)
+        TorchHub.start(applicationContext)
     }
 
     override fun onNewIntent(intent: Intent) {

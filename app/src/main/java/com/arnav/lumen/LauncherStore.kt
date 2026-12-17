@@ -2,6 +2,7 @@ package com.arnav.lumen
 
 import android.content.Context
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
@@ -9,45 +10,74 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-enum class GlassStyle(val label: String, val fill: Float, val edge: Float) {
-    CLEAR("Clear", 0.12f, 0.50f),
-    FROSTED("Frosted", 0.22f, 0.32f),
-    SOFT("Soft", 0.34f, 0.14f),
-}
+enum class Kind { APP, WIDGET, FOLDER }
 
-data class HomeItem(val key: String, val big: Boolean = false)
+data class HomeItem(
+    val key: String,
+    val kind: Kind = Kind.APP,
+    val w: Int = 1,
+    val h: Int = 1,
+    val children: List<String> = emptyList(),
+    val title: String = "",
+)
 
 data class Sticker(val id: Long, val emoji: String, val page: Int, val x: Float, val y: Float)
 
+object Widgets {
+    const val CLOCK = "w:clock"
+    const val WEATHER = "w:weather"
+    const val CALENDAR = "w:calendar"
+    const val MUSIC = "w:music"
+    const val TOGGLES = "w:toggles"
+    val all = listOf(CLOCK, WEATHER, CALENDAR, MUSIC, TOGGLES)
+    fun size(k: String): Pair<Int, Int> = when (k) {
+        CLOCK -> 4 to 2
+        WEATHER -> 2 to 2
+        CALENDAR -> 2 to 2
+        MUSIC -> 4 to 2
+        TOGGLES -> 4 to 1
+        else -> 2 to 2
+    }
+    fun label(k: String) = when (k) {
+        CLOCK -> "Clock"
+        WEATHER -> "Weather"
+        CALENDAR -> "Calendar"
+        MUSIC -> "Music"
+        TOGGLES -> "Quick toggles"
+        else -> "Widget"
+    }
+    fun item(k: String): HomeItem { val (w, h) = size(k); return HomeItem(k, Kind.WIDGET, w, h) }
+}
+
 const val GRID_COLS = 4
+const val ROWS = 6
 
-fun capacityRows(page: Int) = if (page == 0) 4 else 6
+data class Placed(val item: HomeItem, val col: Int, val row: Int)
 
-data class Placed(val item: HomeItem, val col: Int, val row: Int, val span: Int)
-
-/** Packs 1x1 and 2x2 items into a 4-column grid, first fit, in order. */
+/** First-fit packing of items of any size into a 4-column grid, in order. Returns placements and rows used. */
 fun pack(items: List<HomeItem>, cols: Int = GRID_COLS): Pair<List<Placed>, Int> {
     val occ = mutableListOf<BooleanArray>()
     fun ensure(r: Int) { while (occ.size <= r) occ.add(BooleanArray(cols)) }
-    fun fits(r: Int, c: Int, s: Int): Boolean {
-        if (c + s > cols) return false
-        for (dr in 0 until s) {
+    fun fits(r: Int, c: Int, w: Int, h: Int): Boolean {
+        if (c + w > cols) return false
+        for (dr in 0 until h) {
             ensure(r + dr)
-            for (dc in 0 until s) if (occ[r + dr][c + dc]) return false
+            for (dc in 0 until w) if (occ[r + dr][c + dc]) return false
         }
         return true
     }
     val out = mutableListOf<Placed>()
     for (item in items) {
-        val s = if (item.big) 2 else 1
+        val w = item.w.coerceIn(1, cols)
+        val h = item.h.coerceAtLeast(1)
         var r = 0
-        var placed = false
-        while (!placed) {
+        var done = false
+        while (!done) {
             for (c in 0 until cols) {
-                if (fits(r, c, s)) {
-                    for (dr in 0 until s) for (dc in 0 until s) occ[r + dr][c + dc] = true
-                    out.add(Placed(item, c, r, s))
-                    placed = true
+                if (fits(r, c, w, h)) {
+                    for (dr in 0 until h) for (dc in 0 until w) occ[r + dr][c + dc] = true
+                    out.add(Placed(item, c, r))
+                    done = true
                     break
                 }
             }
@@ -57,6 +87,8 @@ fun pack(items: List<HomeItem>, cols: Int = GRID_COLS): Pair<List<Placed>, Int> 
     val rows = occ.indexOfLast { row -> row.any { it } } + 1
     return out to rows
 }
+
+fun fitsPage(items: List<HomeItem>) = pack(items).second <= ROWS
 
 class LauncherStore(private val ctx: Context) {
     private val prefs = ctx.getSharedPreferences("lumen_state", Context.MODE_PRIVATE)
@@ -68,9 +100,12 @@ class LauncherStore(private val ctx: Context) {
     var dock by mutableStateOf<List<String>>(emptyList()); private set
     var stickers by mutableStateOf<List<Sticker>>(emptyList()); private set
     var glass by mutableStateOf(GlassStyle.FROSTED); private set
+    var wall by mutableStateOf(WallStyle.DAWN); private set
+    var motion by mutableStateOf(true); private set
     var adaptiveTint by mutableStateOf(true); private set
     var showLabels by mutableStateOf(true); private set
     var launches by mutableStateOf<Map<String, Int>>(emptyMap()); private set
+    var resumeTick by mutableIntStateOf(0)
 
     init { restore() }
 
@@ -79,6 +114,12 @@ class LauncherStore(private val ctx: Context) {
         apps = list
         byKey = list.associateBy { it.key }
         if (!seeded && list.isNotEmpty()) seed(list)
+    }
+
+    fun isValid(item: HomeItem) = when (item.kind) {
+        Kind.APP -> byKey.containsKey(item.key)
+        Kind.WIDGET -> true
+        Kind.FOLDER -> item.children.any { byKey.containsKey(it) }
     }
 
     private fun seed(list: List<AppInfo>) {
@@ -90,56 +131,70 @@ class LauncherStore(private val ctx: Context) {
                 ?.let { dockKeys.add(it.key) }
         }
         for (a in list) if (dockKeys.size < 4 && a.key !in dockKeys) dockKeys.add(a.key)
-        val rest = list.filter { it.key !in dockKeys }
-        val p0 = rest.take(12).mapIndexed { i, a -> HomeItem(a.key, big = i == 0) }
-        val p1 = rest.drop(12).take(20).mapIndexed { i, a -> HomeItem(a.key, big = i == 0) }
-        pages = listOf(p0, p1).filter { it.isNotEmpty() }.ifEmpty { listOf(emptyList()) }
+        val rest = list.filter { it.key !in dockKeys }.map { HomeItem(it.key) }
+        val p0 = listOf(Widgets.item(Widgets.CLOCK), Widgets.item(Widgets.WEATHER), Widgets.item(Widgets.CALENDAR)) + rest.take(8)
+        val p1 = listOf(Widgets.item(Widgets.MUSIC), Widgets.item(Widgets.TOGGLES)) + rest.drop(8).take(12)
+        val r2 = rest.drop(20).take(21)
+        val p2 = r2.mapIndexed { i, h -> if (i == 0) h.copy(w = 2, h = 2) else h }
+        pages = listOf(p0, p1, p2).filter { it.isNotEmpty() }
         dock = dockKeys
         seeded = true
         save()
     }
 
-    // ---------- home edits ----------
-    private fun updatePage(page: Int, f: (List<HomeItem>) -> List<HomeItem>) {
-        if (page !in pages.indices) return
-        pages = pages.mapIndexed { i, p -> if (i == page) f(p) else p }
+    // ---------- page edits ----------
+    private fun setPage(page: Int, items: List<HomeItem>) {
+        pages = pages.mapIndexed { i, p -> if (i == page) items else p }
         save()
     }
 
-    private fun fits(page: Int, items: List<HomeItem>) = pack(items).second <= capacityRows(page)
-
     fun toggleBig(page: Int, key: String) {
         val p = pages.getOrNull(page) ?: return
-        val next = p.map { if (it.key == key) it.copy(big = !it.big) else it }
-        if (fits(page, next)) updatePage(page) { next }
+        val next = p.map { if (it.key == key && it.kind == Kind.APP) (if (it.w > 1) it.copy(w = 1, h = 1) else it.copy(w = 2, h = 2)) else it }
+        if (fitsPage(next)) setPage(page, next)
     }
 
-    fun move(page: Int, key: String, delta: Int) = updatePage(page) { p ->
-        val i = p.indexOfFirst { it.key == key }
-        val j = i + delta
-        if (i < 0 || j !in p.indices) p else p.toMutableList().also { val t = it[i]; it[i] = it[j]; it[j] = t }
+    /** Moves [key] to [index] within the page, if the result still fits. */
+    fun moveTo(page: Int, key: String, index: Int): Boolean {
+        val p = pages.getOrNull(page) ?: return false
+        val from = p.indexOfFirst { it.key == key }
+        if (from < 0) return false
+        val list = p.toMutableList()
+        val item = list.removeAt(from)
+        list.add(index.coerceIn(0, list.size), item)
+        if (!fitsPage(list)) return false
+        setPage(page, list)
+        return true
     }
 
     fun moveToPage(page: Int, key: String, target: Int) {
         val item = pages.getOrNull(page)?.firstOrNull { it.key == key } ?: return
-        val without = pages.mapIndexed { i, p -> if (i == page) p.filter { it.key != key } else p }
-        pages = without
+        pages = pages.mapIndexed { i, p -> if (i == page) p.filter { it.key != key } else p }
         placeFrom(target.coerceAtLeast(0), item)
     }
 
-    fun removeFromHome(page: Int, key: String) = updatePage(page) { p -> p.filter { it.key != key } }
+    fun remove(page: Int, key: String) {
+        val p = pages.getOrNull(page) ?: return
+        setPage(page, p.filter { it.key != key })
+    }
 
-    fun isOnHome(key: String) = pages.any { p -> p.any { it.key == key } }
+    fun isOnHome(key: String) = pages.any { p -> p.any { it.key == key || key in it.children } }
 
-    /** Adds to [page], spilling onto later pages (or a new page) if full. Returns the page used. */
+    fun widgetPlaced(key: String) = pages.any { p -> p.any { it.key == key } }
+
     fun addToHome(page: Int, key: String): Int {
-        if (isOnHome(key)) return pages.indexOfFirst { p -> p.any { it.key == key } }
+        if (isOnHome(key)) return pages.indexOfFirst { p -> p.any { it.key == key || key in it.children } }
         return placeFrom(page.coerceIn(0, pages.size - 1), HomeItem(key))
+    }
+
+    fun addWidget(page: Int, key: String): Int {
+        if (widgetPlaced(key)) return pages.indexOfFirst { p -> p.any { it.key == key } }
+        return placeFrom(page.coerceIn(0, pages.size - 1), Widgets.item(key))
     }
 
     private fun placeFrom(start: Int, item: HomeItem): Int {
         var target = start
-        while (target < pages.size && !fits(target, pages[target] + item)) target++
+        while (target < pages.size && !fitsPage(pages[target] + item)) target++
         pages = if (target >= pages.size) pages + listOf(listOf(item))
         else pages.mapIndexed { i, p -> if (i == target) p + item else p }
         save()
@@ -153,6 +208,36 @@ class LauncherStore(private val ctx: Context) {
         pages = pages.filterIndexed { i, _ -> i != page }
         stickers = stickers.filter { it.page != page }.map { if (it.page > page) it.copy(page = it.page - 1) else it }
         save()
+    }
+
+    // ---------- folders ----------
+    fun mergeIntoFolder(page: Int, draggedKey: String, targetKey: String) {
+        val p = pages.getOrNull(page) ?: return
+        val dragged = p.firstOrNull { it.key == draggedKey && it.kind == Kind.APP } ?: return
+        val target = p.firstOrNull { it.key == targetKey } ?: return
+        val replacement = when (target.kind) {
+            Kind.APP -> HomeItem("f:" + System.currentTimeMillis(), Kind.FOLDER, 1, 1, listOf(target.key, dragged.key), "Folder")
+            Kind.FOLDER -> target.copy(children = target.children + dragged.key)
+            Kind.WIDGET -> return
+        }
+        setPage(page, p.mapNotNull { when (it.key) { draggedKey -> null; targetKey -> replacement; else -> it } })
+    }
+
+    fun removeFromFolder(page: Int, folderKey: String, child: String) {
+        val p = pages.getOrNull(page) ?: return
+        val folder = p.firstOrNull { it.key == folderKey } ?: return
+        val left = folder.children - child
+        val next = p.map {
+            if (it.key != folderKey) it
+            else if (left.size == 1) HomeItem(left.first()) else it.copy(children = left)
+        }
+        pages = pages.mapIndexed { i, pg -> if (i == page) next else pg }
+        placeFrom(page, HomeItem(child))
+    }
+
+    fun renameFolder(page: Int, folderKey: String, title: String) {
+        val p = pages.getOrNull(page) ?: return
+        setPage(page, p.map { if (it.key == folderKey) it.copy(title = title) else it })
     }
 
     // ---------- dock ----------
@@ -175,6 +260,8 @@ class LauncherStore(private val ctx: Context) {
 
     // ---------- settings ----------
     fun setGlassStyle(s: GlassStyle) { glass = s; save() }
+    fun setWallStyle(s: WallStyle) { wall = s; save() }
+    fun setMotion(v: Boolean) { motion = v; save() }
     fun setAdaptive(v: Boolean) { adaptiveTint = v; save() }
     fun setLabels(v: Boolean) { showLabels = v; save() }
 
@@ -183,14 +270,14 @@ class LauncherStore(private val ctx: Context) {
     }
 
     // ---------- persistence ----------
+    private fun itemJson(h: HomeItem) = JSONObject()
+        .put("k", h.key).put("t", h.kind.name).put("w", h.w).put("h", h.h)
+        .put("c", JSONArray().apply { h.children.forEach { put(it) } }).put("n", h.title)
+
     private fun save() {
         val o = JSONObject()
         o.put("seeded", seeded)
-        o.put("pages", JSONArray().apply {
-            pages.forEach { p ->
-                put(JSONArray().apply { p.forEach { h -> put(JSONObject().put("k", h.key).put("b", h.big)) } })
-            }
-        })
+        o.put("pages", JSONArray().apply { pages.forEach { p -> put(JSONArray().apply { p.forEach { put(itemJson(it)) } }) } })
         o.put("dock", JSONArray().apply { dock.forEach { put(it) } })
         o.put("stickers", JSONArray().apply {
             stickers.forEach {
@@ -199,14 +286,16 @@ class LauncherStore(private val ctx: Context) {
             }
         })
         o.put("glass", glass.name)
+        o.put("wall", wall.name)
+        o.put("motion", motion)
         o.put("adaptive", adaptiveTint)
         o.put("labels", showLabels)
         o.put("launches", JSONObject().apply { launches.forEach { (k, v) -> put(k, v) } })
-        prefs.edit().putString("state", o.toString()).apply()
+        prefs.edit().putString("state_v2", o.toString()).apply()
     }
 
     private fun restore() {
-        val raw = prefs.getString("state", null) ?: return
+        val raw = prefs.getString("state_v2", null) ?: return
         try {
             val o = JSONObject(raw)
             seeded = o.optBoolean("seeded", false)
@@ -214,7 +303,16 @@ class LauncherStore(private val ctx: Context) {
                 pages = (0 until arr.length()).map { i ->
                     val p = arr.getJSONArray(i)
                     (0 until p.length()).map { j ->
-                        val h = p.getJSONObject(j); HomeItem(h.getString("k"), h.optBoolean("b"))
+                        val h = p.getJSONObject(j)
+                        val c = h.optJSONArray("c")
+                        HomeItem(
+                            key = h.getString("k"),
+                            kind = runCatching { Kind.valueOf(h.optString("t")) }.getOrDefault(Kind.APP),
+                            w = h.optInt("w", 1),
+                            h = h.optInt("h", 1),
+                            children = if (c == null) emptyList() else (0 until c.length()).map { c.getString(it) },
+                            title = h.optString("n", ""),
+                        )
                     }
                 }.ifEmpty { listOf(emptyList()) }
             }
@@ -227,11 +325,11 @@ class LauncherStore(private val ctx: Context) {
                 }
             }
             glass = runCatching { GlassStyle.valueOf(o.optString("glass")) }.getOrDefault(GlassStyle.FROSTED)
+            wall = runCatching { WallStyle.valueOf(o.optString("wall")) }.getOrDefault(WallStyle.DAWN)
+            motion = o.optBoolean("motion", true)
             adaptiveTint = o.optBoolean("adaptive", true)
             showLabels = o.optBoolean("labels", true)
-            o.optJSONObject("launches")?.let { l ->
-                launches = l.keys().asSequence().associateWith { l.getInt(it) }
-            }
+            o.optJSONObject("launches")?.let { l -> launches = l.keys().asSequence().associateWith { l.getInt(it) } }
         } catch (_: Exception) {
             seeded = false
         }

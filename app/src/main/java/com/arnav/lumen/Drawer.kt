@@ -2,7 +2,10 @@ package com.arnav.lumen
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -26,7 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,28 +51,42 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+
+// ---------------------------------------------------------------------------
+// App drawer: follows the finger, staggered icon entrance
+// ---------------------------------------------------------------------------
 
 @Composable
 fun AppDrawer(
     store: LauncherStore,
+    progress: DrawerProgress,
     focusSearch: Boolean,
     currentPage: Int,
     onLaunch: Launcher,
     onClose: () -> Unit,
+    onSettle: (Float) -> Unit,
 ) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
     var query by remember { mutableStateOf("") }
@@ -76,72 +94,79 @@ fun AppDrawer(
 
     LaunchedEffect(focusSearch) {
         if (focusSearch) {
-            delay(180)
+            delay(200)
             runCatching { focus.requestFocus() }
             keyboard?.show()
         }
     }
 
     val filtered = remember(query, store.apps) {
-        if (query.isBlank()) store.apps
-        else store.apps.filter { it.label.contains(query.trim(), ignoreCase = true) }
+        if (query.isBlank()) store.apps else store.apps.filter { it.label.contains(query.trim(), ignoreCase = true) }
     }
     val frequent = remember(store.launches, store.byKey) {
-        store.launches.entries.sortedByDescending { it.value }
-            .mapNotNull { store.byKey[it.key] }.take(GRID_COLS)
+        store.launches.entries.sortedByDescending { it.value }.mapNotNull { store.byKey[it.key] }.take(GRID_COLS)
     }
     val night = LocalGlass.current.night
+    val real = LocalWall.current.style != WallStyle.SYSTEM
 
     Box(
         Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                val p = progress.value
+                alpha = (p * 1.5f).coerceAtMost(1f)
+                translationY = (1f - p) * size.height * 0.18f
+            }
             .blockTouches()
-            .background(if (night) Color(0xE60B0D12) else Color(0xB31A1D26))
+            .background(
+                when {
+                    night -> Color(0xB30A0C12)
+                    real -> Color(0x40000000)
+                    else -> Color(0x9918202A)
+                }
+            )
     ) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
-            // Grab handle: drag down here to close.
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(30.dp)
-                    .pointerInput(Unit) {
-                        var total = 0f
-                        detectVerticalDragGestures(
-                            onDragStart = { total = 0f },
-                            onDragEnd = { if (total > 60f) onClose() },
-                        ) { _, dy -> total += dy }
+            // Header: drag down here to pull the drawer away.
+            Column(
+                Modifier.fillMaxWidth().pointerInput(Unit) {
+                    val vt = VelocityTracker()
+                    detectVerticalDragGestures(
+                        onDragStart = { vt.resetTracking() },
+                        onDragEnd = { onSettle(vt.calculateVelocity().y) },
+                        onDragCancel = { onSettle(0f) },
+                    ) { change, dy ->
+                        vt.addPosition(change.uptimeMillis, change.position)
+                        val next = (progress.value - dy / (size.height * 8f).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        scope.launch { progress.snapTo(next) }
+                        change.consume()
                     }
-                    .pointerInput(Unit) { detectTapGestures { onClose() } },
-                contentAlignment = Alignment.Center,
+                }
             ) {
-                Box(Modifier.width(38.dp).height(4.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.5f)))
-            }
-
-            Box(
-                Modifier
-                    .padding(horizontal = 16.dp)
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .glass(RoundedCornerShape(25.dp))
-                    .padding(horizontal = 20.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                BasicTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = Color.White, fontSize = 17.sp),
-                    cursorBrush = SolidColor(Color.White),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = {
-                        filtered.firstOrNull()?.let { onLaunch(it, Rect.Zero) }
-                    }),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                    decorationBox = { inner ->
-                        if (query.isEmpty()) Text("Search apps", color = Color.White.copy(alpha = 0.55f), fontSize = 17.sp)
-                        inner()
-                    },
-                )
+                Box(Modifier.fillMaxWidth().height(28.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.width(38.dp).height(4.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.55f)))
+                }
+                GlassBox(
+                    Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(52.dp),
+                    RoundedCornerShape(26.dp),
+                ) {
+                    Box(Modifier.fillMaxSize().padding(horizontal = 20.dp), contentAlignment = Alignment.CenterStart) {
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = Color.White, fontSize = 17.sp),
+                            cursorBrush = SolidColor(Color.White),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            keyboardActions = KeyboardActions(onGo = { filtered.firstOrNull()?.let { onLaunch(it, Rect.Zero) } }),
+                            modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                            decorationBox = { inner ->
+                                if (query.isEmpty()) Text("Search apps", color = Color.White.copy(alpha = 0.6f), fontSize = 17.sp)
+                                inner()
+                            },
+                        )
+                    }
+                }
             }
 
             LazyVerticalGrid(
@@ -152,7 +177,9 @@ fun AppDrawer(
             ) {
                 if (query.isBlank() && frequent.isNotEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("Frequently used") }
-                    items(frequent, key = { "f:" + it.key }) { app -> DrawerIcon(store, app, currentPage, onLaunch) }
+                    itemsIndexed(frequent, key = { _, a -> "f:" + a.key }) { i, app ->
+                        Stagger(progress, i / GRID_COLS) { DrawerIcon(store, app, currentPage, onLaunch) }
+                    }
                     item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("All apps") }
                 }
                 if (filtered.isEmpty()) {
@@ -160,29 +187,43 @@ fun AppDrawer(
                         Text("No apps match \"$query\"", style = LabelStyle.copy(fontSize = 14.sp), modifier = Modifier.padding(16.dp))
                     }
                 }
-                items(filtered, key = { it.key }) { app -> DrawerIcon(store, app, currentPage, onLaunch) }
+                itemsIndexed(filtered, key = { _, a -> a.key }) { i, app ->
+                    Stagger(progress, 1 + i / GRID_COLS) { DrawerIcon(store, app, currentPage, onLaunch) }
+                }
             }
         }
     }
 }
 
 @Composable
+private fun Stagger(progress: DrawerProgress, row: Int, content: @Composable () -> Unit) {
+    Box(
+        Modifier.fillMaxWidth().graphicsLayer {
+            val p = progress.value
+            val lag = (row.coerceAtMost(8) * 0.06f)
+            val local = ((p - lag) / (1f - lag)).coerceIn(0f, 1f)
+            translationY = (1f - local) * (80f + row.coerceAtMost(8) * 24f)
+            alpha = local
+        },
+        contentAlignment = Alignment.Center,
+    ) { content() }
+}
+
+@Composable
 private fun DrawerIcon(store: LauncherStore, app: AppInfo, currentPage: Int, onLaunch: Launcher) {
     val ctx = LocalContext.current
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        AppIcon(app, big = false, showLabel = true, onClick = { r -> onLaunch(app, r) }) { dismiss ->
-            if (!store.isOnHome(app.key)) MenuRow("Add to home screen") {
-                val p = store.addToHome(currentPage, app.key)
-                Toast.makeText(ctx, "Added to page ${p + 1}", Toast.LENGTH_SHORT).show()
-                dismiss()
-            }
-            if (app.key !in store.dock) MenuRow("Pin to dock") {
-                if (!store.addToDock(app.key)) Toast.makeText(ctx, "Dock is full", Toast.LENGTH_SHORT).show()
-                dismiss()
-            }
-            MenuRow("App info") { AppActions.appInfo(ctx, app.pkg); dismiss() }
-            MenuRow("Uninstall") { AppActions.uninstall(ctx, app.pkg); dismiss() }
+    AppIcon(app, showLabel = true, onClick = { r -> onLaunch(app, r) }) { dismiss ->
+        if (!store.isOnHome(app.key)) MenuRow("Add to home screen") {
+            val p = store.addToHome(currentPage, app.key)
+            Toast.makeText(ctx, "Added to page ${p + 1}", Toast.LENGTH_SHORT).show()
+            dismiss()
         }
+        if (app.key !in store.dock) MenuRow("Pin to dock") {
+            if (!store.addToDock(app.key)) Toast.makeText(ctx, "Dock is full", Toast.LENGTH_SHORT).show()
+            dismiss()
+        }
+        MenuRow("App info") { AppActions.appInfo(ctx, app.pkg); dismiss() }
+        MenuRow("Uninstall") { AppActions.uninstall(ctx, app.pkg); dismiss() }
     }
 }
 
@@ -190,12 +231,73 @@ private fun DrawerIcon(store: LauncherStore, app: AppInfo, currentPage: Int, onL
 private fun SectionLabel(text: String) {
     Text(
         text.uppercase(),
-        color = Color.White.copy(alpha = 0.6f),
+        color = Color.White.copy(alpha = 0.65f),
         fontSize = 12.sp,
         fontWeight = FontWeight.Medium,
         letterSpacing = 1.2.sp,
         modifier = Modifier.padding(start = 10.dp, top = 4.dp),
     )
+}
+
+// ---------------------------------------------------------------------------
+// Folder overlay
+// ---------------------------------------------------------------------------
+
+@Composable
+fun FolderOverlay(store: LauncherStore, page: Int, folderKey: String, onLaunch: Launcher, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val folder = store.pages.getOrNull(page)?.firstOrNull { it.key == folderKey && it.kind == Kind.FOLDER }
+    if (folder == null) { LaunchedEffect(Unit) { onClose() }; return }
+    val apps = folder.children.mapNotNull { store.byKey[it] }
+    var name by remember(folderKey) { mutableStateOf(folder.title.ifBlank { "Folder" }) }
+    val pop = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { pop.animateTo(1f, spring(dampingRatio = 0.7f, stiffness = 420f)) }
+    BackHandler { onClose() }
+
+    Box(
+        Modifier.fillMaxSize()
+            .graphicsLayer { alpha = pop.value }
+            .background(Color.Black.copy(alpha = 0.25f))
+            .pointerInput(Unit) { detectTapGestures { onClose() } },
+        contentAlignment = Alignment.Center,
+    ) {
+        GlassBox(
+            Modifier
+                .graphicsLayer { val s = 0.8f + 0.2f * pop.value; scaleX = s; scaleY = s }
+                .padding(horizontal = 28.dp)
+                .fillMaxWidth()
+                .pointerInput(Unit) { detectTapGestures { } },
+            RoundedCornerShape(36.dp),
+            blur = 36.dp,
+        ) {
+            Column(Modifier.padding(22.dp)) {
+                BasicTextField(
+                    value = name,
+                    onValueChange = { name = it; store.renameFolder(page, folderKey, it) },
+                    singleLine = true,
+                    textStyle = TextStyle(color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center),
+                    cursorBrush = SolidColor(Color.White),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(18.dp))
+                apps.chunked(3).forEach { row ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        row.forEach { app ->
+                            key(app.key) {
+                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                    AppIcon(app, store.showLabels, onClick = { r -> onLaunch(app, r) }) { dismiss ->
+                                        MenuRow("Remove from folder") { store.removeFromFolder(page, folderKey, app.key); dismiss() }
+                                        MenuRow("App info") { AppActions.appInfo(ctx, app.pkg); dismiss() }
+                                    }
+                                }
+                            }
+                        }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -209,56 +311,88 @@ fun CustomizePanel(store: LauncherStore, page: Int, onClose: () -> Unit, onGoToP
     val ctx = LocalContext.current
     BackHandler { onClose() }
     Box(
-        Modifier
-            .fillMaxSize()
-            .pointerInput(Unit) { detectTapGestures { onClose() } },
+        Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onClose() } },
         contentAlignment = Alignment.BottomCenter,
     ) {
-        Column(
+        GlassBox(
             Modifier
                 .navigationBarsPadding()
                 .padding(12.dp)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(30.dp))
-                .background(Color(0x99101218))
-                .glass(RoundedCornerShape(30.dp))
-                .pointerInput(Unit) { detectTapGestures { } }
-                .padding(20.dp)
+                .pointerInput(Unit) { detectTapGestures { } },
+            RoundedCornerShape(32.dp),
+            blur = 40.dp,
         ) {
-            Text("Customize", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(16.dp))
+            Column(Modifier.background(Color.Black.copy(alpha = 0.25f)).padding(20.dp)) {
+                Text("Customize", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(14.dp))
 
-            PanelLabel("Glass material")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GlassStyle.entries.forEach { s ->
-                    Pill(s.label, selected = store.glass == s) { store.setGlassStyle(s) }
+                PanelLabel("Wallpaper")
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    WallStyle.entries.forEach { w ->
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(
+                                Modifier
+                                    .size(50.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (w == WallStyle.SYSTEM) Brush.linearGradient(listOf(Color(0xFF555A66), Color(0xFF22252C)))
+                                        else Brush.linearGradient(listOf(w.blobs[0], w.blobs[2], w.base[0]))
+                                    )
+                                    .border(if (store.wall == w) 3.dp else 1.dp, Color.White.copy(alpha = if (store.wall == w) 1f else 0.3f), CircleShape)
+                                    .clickable { store.setWallStyle(w) }
+                            )
+                            Text(w.label, color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
                 }
-            }
-            Spacer(Modifier.height(10.dp))
-            ToggleRow("Darken glass at night", store.adaptiveTint) { store.setAdaptive(it) }
-            ToggleRow("Show icon labels", store.showLabels) { store.setLabels(it) }
-
-            Spacer(Modifier.height(10.dp))
-            PanelLabel("Stickers: tap to drop on this page. Drag to move, long-press to remove.")
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                StickerSet.forEach { e ->
-                    Box(
-                        Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.10f))
-                            .clickable { store.addSticker(e, page) },
-                        contentAlignment = Alignment.Center,
-                    ) { Text(e, fontSize = 26.sp) }
+                if (store.wall == WallStyle.SYSTEM) {
+                    Text(
+                        "Glass is tinted, not blurred, over your own wallpaper. Pick a Lumen wallpaper for true frosted glass.",
+                        color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp),
+                    )
+                    Pill("Change system wallpaper") { AppActions.pickWallpaper(ctx) }
                 }
-            }
+                ToggleRow("Moving wallpaper", store.motion) { store.setMotion(it) }
 
-            Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Pill("Add page") { val p = store.addPage(); onGoToPage(p) }
-                val canRemove = store.pages.size > 1 && store.pages.getOrNull(page)?.isEmpty() == true
-                if (canRemove) Pill("Remove this page") { store.removePage(page); onGoToPage((page - 1).coerceAtLeast(0)) }
-                Pill("Wallpaper") { AppActions.pickWallpaper(ctx) }
+                PanelLabel("Glass")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassStyle.entries.forEach { s -> Pill(s.label, selected = store.glass == s) { store.setGlassStyle(s) } }
+                }
+                ToggleRow("Darker at night", store.adaptiveTint) { store.setAdaptive(it) }
+                ToggleRow("Icon labels", store.showLabels) { store.setLabels(it) }
+
+                val missing = Widgets.all.filter { !store.widgetPlaced(it) }
+                if (missing.isNotEmpty()) {
+                    PanelLabel("Add widget to this page")
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        missing.forEach { w ->
+                            Pill("+ " + Widgets.label(w)) {
+                                val p = store.addWidget(page, w)
+                                if (p != page) onGoToPage(p)
+                                onClose()
+                            }
+                        }
+                    }
+                }
+
+                PanelLabel("Stickers: tap to add. Drag to move, long-press to remove.")
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StickerSet.forEach { e ->
+                        Box(
+                            Modifier.size(46.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.12f))
+                                .clickable { store.addSticker(e, page) },
+                            contentAlignment = Alignment.Center,
+                        ) { Text(e, fontSize = 24.sp) }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill("Add page") { val p = store.addPage(); onGoToPage(p) }
+                    val canRemove = store.pages.size > 1 && store.pages.getOrNull(page)?.isEmpty() == true
+                    if (canRemove) Pill("Remove this page") { store.removePage(page); onGoToPage((page - 1).coerceAtLeast(0)) }
+                }
             }
         }
     }
@@ -266,7 +400,7 @@ fun CustomizePanel(store: LauncherStore, page: Int, onClose: () -> Unit, onGoToP
 
 @Composable
 private fun PanelLabel(text: String) {
-    Text(text, color = Color.White.copy(alpha = 0.65f), fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+    Text(text, color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp, bottom = 8.dp))
 }
 
 @Composable
@@ -274,7 +408,7 @@ private fun Pill(text: String, selected: Boolean = false, onClick: () -> Unit) {
     Box(
         Modifier
             .clip(RoundedCornerShape(20.dp))
-            .background(if (selected) Color.White else Color.White.copy(alpha = 0.12f))
+            .background(if (selected) Color.White else Color.White.copy(alpha = 0.14f))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 9.dp)
     ) {
@@ -284,12 +418,8 @@ private fun Pill(text: String, selected: Boolean = false, onClick: () -> Unit) {
 
 @Composable
 private fun ToggleRow(text: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(text, color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF7FB8FF)),
-        )
+        Switch(checked = checked, onCheckedChange = onChange, colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF7FB8FF)))
     }
 }
