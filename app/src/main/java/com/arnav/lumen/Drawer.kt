@@ -353,7 +353,7 @@ fun CustomizePanel(store: LauncherStore, page: Int, onClose: () -> Unit, onGoToP
                     )
                     Pill("Change system wallpaper") { AppActions.pickWallpaper(ctx) }
                 }
-                ToggleRow("Moving wallpaper", store.motion) { store.setMotion(it) }
+                ToggleRow("Moving wallpaper", store.motion) { store.updateMotion(it) }
 
                 PanelLabel("Glass")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

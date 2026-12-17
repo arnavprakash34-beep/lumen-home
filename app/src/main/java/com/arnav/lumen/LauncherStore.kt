@@ -261,7 +261,7 @@ class LauncherStore(private val ctx: Context) {
     // ---------- settings ----------
     fun setGlassStyle(s: GlassStyle) { glass = s; save() }
     fun setWallStyle(s: WallStyle) { wall = s; save() }
-    fun setMotion(v: Boolean) { motion = v; save() }
+    fun updateMotion(v: Boolean) { motion = v; save() }
     fun setAdaptive(v: Boolean) { adaptiveTint = v; save() }
     fun setLabels(v: Boolean) { showLabels = v; save() }
 
