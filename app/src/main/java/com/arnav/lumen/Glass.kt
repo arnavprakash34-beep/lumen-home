@@ -1,6 +1,16 @@
 package com.arnav.lumen
 
 import android.os.Build
+import android.graphics.RuntimeShader
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,6 +61,16 @@ import kotlin.math.sin
 
 enum class WallStyle(val label: String, val base: List<Color>, val blobs: List<Color>) {
     SYSTEM("Yours", emptyList(), emptyList()),
+    NEON(
+        "Neon",
+        listOf(Color(0xFF05040D), Color(0xFF0C0A22)),
+        listOf(Color(0xFFFF2BD6), Color(0xFF00E5FF), Color(0xFF7B5CFF), Color(0xFFB6FF3B)),
+    ),
+    AURORA(
+        "Aurora",
+        listOf(Color(0xFF020B12), Color(0xFF071A2A)),
+        listOf(Color(0xFF00FFA3), Color(0xFF00B3FF), Color(0xFF9D4DFF), Color(0xFF00FFE0)),
+    ),
     DAWN(
         "Dawn",
         listOf(Color(0xFF26295E), Color(0xFFD9786F)),
@@ -96,8 +116,9 @@ fun DrawScope.drawWallpaper(spec: WallSpec, origin: Offset) {
             val cx = w * (0.5f + 0.40f * sin(t * 0.11f * (1 + i * 0.3f) + ph)) + px * (0.4f + i * 0.2f)
             val cy = h * (0.5f + 0.38f * cos(t * 0.085f * (1 + i * 0.2f) + ph * 1.3f))
             val r = w * (0.58f + 0.12f * sin(t * 0.13f + i))
+            val a = if (spec.style == WallStyle.NEON || spec.style == WallStyle.AURORA) 0.62f else 0.85f
             drawCircle(
-                Brush.radialGradient(listOf(c.copy(alpha = 0.85f), c.copy(alpha = 0f)), center = Offset(cx, cy), radius = r),
+                Brush.radialGradient(listOf(c.copy(alpha = a), c.copy(alpha = 0f)), center = Offset(cx, cy), radius = r * if (a < 0.8f) 0.8f else 1f),
                 radius = r,
                 center = Offset(cx, cy),
             )
@@ -128,34 +149,108 @@ val LabelStyle = TextStyle(
     shadow = Shadow(Color.Black.copy(alpha = 0.55f), Offset(0f, 1.5f), 6f),
 )
 
+// ---------------------------------------------------------------------------
+// Touch light: a soft glow follows the finger and glass rims catch it.
+// ---------------------------------------------------------------------------
+class TouchLight {
+    var pos by mutableStateOf(Offset.Unspecified)
+    var down by mutableStateOf(false)
+    var strength by mutableFloatStateOf(0f)
+}
+
+val LocalTouch = compositionLocalOf { TouchLight() }
+
+// Liquid-glass refraction (Android 13+): samples are pulled inward near the
+// rounded edge, with the red and blue channels split for a prism fringe.
+private const val REFRACT_AGSL = """
+uniform shader content;
+uniform float2 size;
+uniform float radius;
+uniform float depth;
+uniform float chroma;
+float sdRound(float2 p, float2 b, float r) {
+    float2 q = abs(p) - b + r;
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+}
+half4 main(float2 coord) {
+    float2 c = size * 0.5;
+    float2 p = coord - c;
+    float d = sdRound(p, c, radius);
+    float edge = clamp(1.0 + d / (depth * 2.6), 0.0, 1.0);
+    edge = edge * edge * edge;
+    float2 e = float2(1.0, 0.0);
+    float2 n = float2(sdRound(p + e.xy, c, radius) - sdRound(p - e.xy, c, radius),
+                      sdRound(p + e.yx, c, radius) - sdRound(p - e.yx, c, radius));
+    n = n / max(length(n), 0.0001);
+    float2 off = -n * edge * depth;
+    half4 g = content.eval(coord + off);
+    half4 r = content.eval(coord + off * (1.0 + chroma));
+    half4 b = content.eval(coord + off * (1.0 - chroma));
+    return half4(r.r, g.g, b.b, g.a);
+}
+"""
+
 /**
- * A glass surface. Over a built-in wallpaper (Android 12+), it redraws the
- * wallpaper region behind itself and blurs it, then adds a tint, a light rim
- * and a soft top highlight. Over the system wallpaper it falls back to tint.
+ * A glass surface. Over a Lumen wallpaper it redraws the wallpaper behind
+ * itself, blurs it and (when [refract] is on, Android 13+) bends it at the
+ * rounded edge like a lens. On top: a clear tint, a bright top-left specular,
+ * a thin bright rim with a faint colour fringe, and the touch light. With
+ * [tilt], the panel leans toward a finger pressing on it.
  */
 @Composable
 fun GlassBox(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(28.dp),
     blur: Dp = 26.dp,
+    refract: Boolean = false,
+    corner: Dp? = null,
+    tilt: Boolean = false,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
     val g = LocalGlass.current
     val wall = LocalWall.current
+    val touch = LocalTouch.current
+    val density = LocalDensity.current
     val origin = remember { mutableStateOf(Offset.Zero) }
-    val blurPx = with(LocalDensity.current) { blur.toPx() } * g.style.blur
+    val boxSize = remember { mutableStateOf(IntSize.Zero) }
+    val blurPx = with(density) { blur.toPx() } * g.style.blur
+    val cornerPx = corner?.let { with(density) { it.toPx() } }
     val real = wall.style != WallStyle.SYSTEM
-    val base = if (g.night) Color(0xFF121520) else Color.White
+    val base = if (g.night) Color(0xFF0E1230) else Color.White
     val fill = when {
-        g.night -> (if (real) g.style.realFill else g.style.fill) + 0.20f
-        real -> g.style.realFill
-        else -> g.style.fill
-    }.coerceAtMost(0.85f)
+        real -> g.style.realFill + if (g.night) 0.06f else 0f
+        else -> g.style.fill + if (g.night) 0.14f else 0f
+    }.coerceAtMost(0.7f)
     val rim = g.style.edge
+    val shader = remember { if (Build.VERSION.SDK_INT >= 33 && refract) RuntimeShader(REFRACT_AGSL) else null }
+
+    val tiltX = remember { Animatable(0f) }
+    val tiltY = remember { Animatable(0f) }
+    if (tilt) {
+        LaunchedEffect(Unit) {
+            snapshotFlow {
+                val sz = boxSize.value
+                val local = if (touch.pos.isSpecified) touch.pos - origin.value else Offset(-1f, -1f)
+                val inside = touch.down && sz.width > 0 && local.x in 0f..sz.width.toFloat() && local.y in 0f..sz.height.toFloat()
+                if (!inside) 0f to 0f
+                else ((local.y / sz.height - 0.5f) * -7f) to ((local.x / sz.width - 0.5f) * 7f)
+            }.collect { (tx, ty) ->
+                launch { tiltX.animateTo(tx, spring(dampingRatio = 0.5f, stiffness = 260f)) }
+                launch { tiltY.animateTo(ty, spring(dampingRatio = 0.5f, stiffness = 260f)) }
+            }
+        }
+    }
 
     Box(
         modifier
-            .onGloballyPositioned { origin.value = it.positionInRoot() }
+            .onGloballyPositioned { origin.value = it.positionInRoot(); boxSize.value = it.size }
+            .graphicsLayer {
+                if (tilt) {
+                    rotationX = tiltX.value
+                    rotationY = tiltY.value
+                    cameraDistance = 16f * density.density
+                }
+            }
             .clip(shape)
     ) {
         if (real) {
@@ -164,8 +259,21 @@ fun GlassBox(
                     .matchParentSize()
                     .graphicsLayer {
                         clip = true
-                        if (Build.VERSION.SDK_INT >= 31 && blurPx > 0f) {
-                            renderEffect = BlurEffect(blurPx, blurPx, TileMode.Clamp)
+                        renderEffect = when {
+                            shader != null && Build.VERSION.SDK_INT >= 33 -> {
+                                val w = size.width; val h = size.height
+                                shader.setFloatUniform("size", w, h)
+                                shader.setFloatUniform("radius", (cornerPx ?: (minOf(w, h) * 0.3f)).coerceAtMost(minOf(w, h) / 2f))
+                                shader.setFloatUniform("depth", minOf(w, h) * 0.16f)
+                                shader.setFloatUniform("chroma", 0.22f)
+                                val lens = android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content")
+                                val effect = if (blurPx > 0.5f) android.graphics.RenderEffect.createChainEffect(
+                                    lens, android.graphics.RenderEffect.createBlurEffect(blurPx, blurPx, android.graphics.Shader.TileMode.CLAMP)
+                                ) else lens
+                                effect.asComposeRenderEffect()
+                            }
+                            Build.VERSION.SDK_INT >= 31 && blurPx > 0f -> BlurEffect(blurPx, blurPx, TileMode.Clamp)
+                            else -> null
                         }
                     }
             ) { drawWallpaper(wall, origin.value) }
@@ -173,31 +281,44 @@ fun GlassBox(
         Box(
             Modifier
                 .matchParentSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(base.copy(alpha = (fill + 0.07f).coerceAtMost(1f)), base.copy(alpha = fill))
-                    )
-                )
+                .background(Brush.verticalGradient(listOf(base.copy(alpha = (fill + 0.06f).coerceAtMost(1f)), base.copy(alpha = fill))))
                 .drawWithContent {
                     drawContent()
+                    val outline = shape.createOutline(size, layoutDirection, this)
+                    val hair = 1.dp.toPx()
+                    // Bright top-left specular.
                     drawRect(
-                        Brush.verticalGradient(
-                            listOf(Color.White.copy(alpha = 0.16f), Color.Transparent),
-                            endY = size.height * 0.45f,
+                        Brush.radialGradient(
+                            listOf(Color.White.copy(alpha = 0.26f), Color.Transparent),
+                            center = Offset(size.width * 0.08f, 0f),
+                            radius = size.maxDimension * 0.55f,
                         )
                     )
-                }
-                .border(
-                    1.dp,
-                    Brush.linearGradient(
-                        listOf(
-                            Color.White.copy(alpha = rim),
-                            Color.White.copy(alpha = rim * 0.10f),
-                            Color.White.copy(alpha = rim * 0.55f),
+                    // Faint prism fringe on the rim.
+                    translate(hair * 0.8f, 0f) { drawOutline(outline, Color(0xFFFF3B8D).copy(alpha = rim * 0.55f), style = Stroke(hair)) }
+                    translate(-hair * 0.8f, 0f) { drawOutline(outline, Color(0xFF3BD9FF).copy(alpha = rim * 0.55f), style = Stroke(hair)) }
+                    // Thin bright rim, brightest top-left.
+                    drawOutline(
+                        outline,
+                        Brush.linearGradient(
+                            listOf(Color.White.copy(alpha = 0.95f * rim + 0.2f), Color.White.copy(alpha = rim * 0.12f), Color.White.copy(alpha = rim * 0.5f)),
+                            start = Offset.Zero, end = Offset(size.width, size.height),
+                        ),
+                        style = Stroke(hair),
+                    )
+                    // Touch light.
+                    val t = touch.strength
+                    if (t > 0.01f && touch.pos.isSpecified) {
+                        val local = touch.pos - origin.value
+                        val rad = 240.dp.toPx()
+                        drawRect(Brush.radialGradient(listOf(Color.White.copy(alpha = 0.14f * t), Color.Transparent), center = local, radius = rad))
+                        drawOutline(
+                            outline,
+                            Brush.radialGradient(listOf(Color.White.copy(alpha = t), Color.Transparent), center = local, radius = rad * 0.8f),
+                            style = Stroke(hair * 1.6f),
                         )
-                    ),
-                    shape,
-                )
+                    }
+                }
         )
         content()
     }

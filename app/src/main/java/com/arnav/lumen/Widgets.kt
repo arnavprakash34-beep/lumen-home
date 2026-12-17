@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -74,6 +75,7 @@ import kotlin.math.sin
 
 private val CardShape = RoundedCornerShape(30.dp)
 private val Dim = Color.White.copy(alpha = 0.68f)
+private val NeonText = Brush.linearGradient(listOf(Color.White, Color(0xFFD7C9FF), Color(0xFF8BEFFF)))
 
 @Composable
 fun WidgetView(key: String, modifier: Modifier = Modifier) {
@@ -112,7 +114,7 @@ private fun ClockWidget(modifier: Modifier) {
         in 17..21 -> "Good evening"
         else -> "Quiet hours"
     }
-    GlassBox(modifier.fillMaxSize().padding(Gap), CardShape) {
+    GlassBox(modifier.fillMaxSize().padding(Gap), CardShape, tilt = true) {
         Box(
             Modifier.fillMaxSize().drawWithContent {
                 drawContent()
@@ -127,7 +129,7 @@ private fun ClockWidget(modifier: Modifier) {
         ) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(now.format(timeFmt), color = Color.White, fontSize = 64.sp, fontWeight = FontWeight.Light, lineHeight = 66.sp)
+                    Text(now.format(timeFmt), style = TextStyle(brush = NeonText, fontSize = 78.sp, fontWeight = FontWeight.Thin, lineHeight = 78.sp, letterSpacing = (-2).sp))
                     Text(now.format(DateTimeFormatter.ofPattern("EEEE, d MMMM")), color = Color.White.copy(alpha = 0.88f), fontSize = 15.sp)
                     Text(greeting, color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp)
                 }
@@ -148,7 +150,8 @@ private fun BatteryRing(level: Int, charging: Boolean) {
         Canvas(Modifier.size(78.dp)) {
             val stroke = 7.dp.toPx()
             drawArc(Color.White.copy(alpha = 0.18f), 0f, 360f, false, style = Stroke(stroke))
-            drawArc(accent, -90f, 360f * level / 100f, false, style = Stroke(stroke, cap = StrokeCap.Round))
+            if (charging || level <= 20) drawArc(accent, -90f, 360f * level / 100f, false, style = Stroke(stroke, cap = StrokeCap.Round))
+            else drawArc(Brush.sweepGradient(listOf(Color(0xFF00E5FF), Color(0xFF7B5CFF), Color(0xFFFF2BD6), Color(0xFF00E5FF))), -90f, 360f * level / 100f, false, style = Stroke(stroke, cap = StrokeCap.Round))
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text("$level%", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
@@ -177,6 +180,7 @@ private fun WeatherWidget(modifier: Modifier) {
             else scope.launch { WeatherHub.refresh(ctx, force = true) }
         },
         CardShape,
+        tilt = true,
     ) {
         if (w == null) {
             Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.Center) {
@@ -189,7 +193,7 @@ private fun WeatherWidget(modifier: Modifier) {
             Column(Modifier.fillMaxSize().padding(16.dp)) {
                 Text(w.place.ifBlank { "Here" }, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${w.temp}°", color = Color.White, fontSize = 44.sp, fontWeight = FontWeight.Light)
+                    Text("${w.temp}°", style = TextStyle(brush = NeonText, fontSize = 50.sp, fontWeight = FontWeight.Thin))
                     Spacer(Modifier.weight(1f))
                     WeatherGlyph(w.code, w.day, Modifier.size(40.dp))
                 }
@@ -254,6 +258,7 @@ private fun CalendarWidget(modifier: Modifier) {
             else open(ctx, Intent(Intent.ACTION_VIEW, CalendarContract.CONTENT_URI.buildUpon().appendPath("time").build()))
         },
         CardShape,
+        tilt = true,
     ) {
         Column(Modifier.fillMaxSize().padding(14.dp)) {
             Text(today.format(DateTimeFormatter.ofPattern("EEE").withLocale(java.util.Locale.getDefault())).uppercase(),
@@ -304,6 +309,7 @@ private fun MusicWidget(modifier: Modifier) {
             open(ctx, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         },
         CardShape,
+        tilt = true,
     ) {
         Row(Modifier.fillMaxSize().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -391,7 +397,7 @@ private fun DrawScope.drawNote() {
 @Composable
 private fun TogglesWidget(modifier: Modifier) {
     val ctx = LocalContext.current
-    GlassBox(modifier.fillMaxSize().padding(Gap), CardShape) {
+    GlassBox(modifier.fillMaxSize().padding(Gap), CardShape, tilt = true) {
         Row(Modifier.fillMaxSize().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
             Toggle("Torch", TorchHub.on, { TorchHub.toggle(ctx) }) { c -> drawTorch(c) }
             Toggle("Wi‑Fi", false, {

@@ -100,8 +100,8 @@ class LauncherStore(private val ctx: Context) {
     var dock by mutableStateOf<List<String>>(emptyList()); private set
     var stickers by mutableStateOf<List<Sticker>>(emptyList()); private set
     var glass by mutableStateOf(GlassStyle.FROSTED); private set
-    var wall by mutableStateOf(WallStyle.DAWN); private set
-    var motion by mutableStateOf(true); private set
+    var wall by mutableStateOf(WallStyle.NEON); private set
+    var motion by mutableStateOf(false); private set
     var adaptiveTint by mutableStateOf(true); private set
     var showLabels by mutableStateOf(true); private set
     var launches by mutableStateOf<Map<String, Int>>(emptyMap()); private set
@@ -277,6 +277,7 @@ class LauncherStore(private val ctx: Context) {
     private fun save() {
         val o = JSONObject()
         o.put("seeded", seeded)
+        o.put("v", 3)
         o.put("pages", JSONArray().apply { pages.forEach { p -> put(JSONArray().apply { p.forEach { put(itemJson(it)) } }) } })
         o.put("dock", JSONArray().apply { dock.forEach { put(it) } })
         o.put("stickers", JSONArray().apply {
@@ -325,8 +326,9 @@ class LauncherStore(private val ctx: Context) {
                 }
             }
             glass = runCatching { GlassStyle.valueOf(o.optString("glass")) }.getOrDefault(GlassStyle.FROSTED)
-            wall = runCatching { WallStyle.valueOf(o.optString("wall")) }.getOrDefault(WallStyle.DAWN)
-            motion = o.optBoolean("motion", true)
+            wall = runCatching { WallStyle.valueOf(o.optString("wall")) }.getOrDefault(WallStyle.NEON)
+            motion = o.optBoolean("motion", false)
+            if (o.optInt("v", 2) < 3) { wall = WallStyle.NEON; motion = false }
             adaptiveTint = o.optBoolean("adaptive", true)
             showLabels = o.optBoolean("labels", true)
             o.optJSONObject("launches")?.let { l -> launches = l.keys().asSequence().associateWith { l.getInt(it) } }

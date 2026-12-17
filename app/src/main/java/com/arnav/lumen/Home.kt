@@ -75,6 +75,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -121,6 +122,13 @@ fun LauncherRoot(store: LauncherStore, homePresses: SharedFlow<Unit>) {
     val pager = rememberPagerState(pageCount = { store.pages.size })
     val night = store.adaptiveTint && rememberIsNight()
     val clock = remember { WallpaperClock() }
+    val touch = remember { TouchLight() }
+    LaunchedEffect(touch) {
+        val glow = Animatable(0f)
+        snapshotFlow { touch.down }.collect { down ->
+            glow.animateTo(if (down) 1f else 0f, tween(if (down) 120 else 600)) { touch.strength = value }
+        }
+    }
 
     LaunchedEffect(store.motion) {
         if (!store.motion) return@LaunchedEffect
@@ -164,8 +172,23 @@ fun LauncherRoot(store: LauncherStore, homePresses: SharedFlow<Unit>) {
     CompositionLocalProvider(
         LocalGlass provides GlassSpec(store.glass, night),
         LocalWall provides wallSpec,
+        LocalTouch provides touch,
     ) {
-        Box(Modifier.fillMaxSize().onSizeChanged { screen = it }) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .onSizeChanged { screen = it }
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            val c = ev.changes.firstOrNull() ?: continue
+                            touch.pos = c.position
+                            touch.down = c.pressed
+                        }
+                    }
+                }
+        ) {
             if (store.wall != WallStyle.SYSTEM) {
                 Canvas(Modifier.fillMaxSize()) { drawWallpaper(wallSpec, Offset.Zero) }
             } else {
@@ -513,7 +536,7 @@ private fun ItemContent(store: LauncherStore, item: HomeItem, cellW: Dp, cellH: 
 fun AppGlyph(label: String, showLabel: Boolean, size: Dp, glass: Boolean = false, content: @Composable () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         if (glass) {
-            GlassBox(Modifier.size(size), IconShape, blur = 14.dp) { content() }
+            GlassBox(Modifier.size(size), IconShape, blur = 6.dp, refract = true) { content() }
         } else {
             Box(Modifier.size(size).shadow(if (size > 80.dp) 14.dp else 8.dp, IconShape).clip(IconShape)) { content() }
         }
@@ -643,14 +666,36 @@ fun AppIcon(
 
 @Composable
 private fun PageDots(pager: PagerState) {
-    if (pager.pageCount <= 1) { Box(Modifier.height(10.dp)); return }
-    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.Center) {
-        repeat(pager.pageCount) { i ->
-            val active = i == pager.currentPage
-            val w by animateDpAsState(if (active) 18.dp else 6.dp, spring(dampingRatio = 0.6f), label = "dot")
-            Box(
-                Modifier.padding(horizontal = 3.dp).height(6.dp).width(w).clip(CircleShape)
-                    .background(Color.White.copy(alpha = if (active) 0.95f else 0.45f))
+    if (pager.pageCount <= 1) { Box(Modifier.height(14.dp)); return }
+    val density = LocalDensity.current
+    val step = 14.dp
+    Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.width(step * pager.pageCount).height(14.dp)) {
+            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                repeat(pager.pageCount) {
+                    Box(Modifier.width(step), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.45f)))
+                    }
+                }
+            }
+            // The lens glides continuously with the swipe and stretches while moving.
+            GlassBox(
+                Modifier
+                    .offset {
+                        val pos = pager.currentPage + pager.currentPageOffsetFraction
+                        IntOffset((with(density) { step.toPx() } * pos - with(density) { 4.dp.toPx() }).roundToInt(), 0)
+                    }
+                    .graphicsLayer {
+                        val f = abs(pager.currentPageOffsetFraction)
+                        scaleX = 1f + f * 0.9f
+                        scaleY = 1f - f * 0.25f
+                    }
+                    .width(step + 8.dp)
+                    .height(14.dp),
+                CircleShape,
+                blur = 0.dp,
+                refract = true,
+                corner = 7.dp,
             )
         }
     }
@@ -663,6 +708,9 @@ private fun Dock(store: LauncherStore, onLaunch: Launcher) {
     GlassBox(
         Modifier.padding(horizontal = 14.dp, vertical = 10.dp).fillMaxWidth().height(94.dp),
         RoundedCornerShape(34.dp),
+        blur = 8.dp,
+        refract = true,
+        corner = 34.dp,
     ) {
         if (apps.isEmpty()) {
             Text("Long-press an app in the drawer to pin it here", style = LabelStyle, modifier = Modifier.align(Alignment.Center))

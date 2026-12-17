@@ -67,6 +67,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.offset
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
@@ -149,6 +155,9 @@ fun AppDrawer(
                 GlassBox(
                     Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(52.dp),
                     RoundedCornerShape(26.dp),
+                    blur = 8.dp,
+                    refract = true,
+                    corner = 26.dp,
                 ) {
                     Box(Modifier.fillMaxSize().padding(horizontal = 20.dp), contentAlignment = Alignment.CenterStart) {
                         BasicTextField(
@@ -356,9 +365,7 @@ fun CustomizePanel(store: LauncherStore, page: Int, onClose: () -> Unit, onGoToP
                 ToggleRow("Moving wallpaper", store.motion) { store.updateMotion(it) }
 
                 PanelLabel("Glass")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassStyle.entries.forEach { s -> Pill(s.label, selected = store.glass == s) { store.setGlassStyle(s) } }
-                }
+                LiquidSegments(GlassStyle.entries.map { it.label }, store.glass.ordinal) { store.setGlassStyle(GlassStyle.entries[it]) }
                 ToggleRow("Darker at night", store.adaptiveTint) { store.setAdaptive(it) }
                 ToggleRow("Icon labels", store.showLabels) { store.setLabels(it) }
 
@@ -421,5 +428,54 @@ private fun ToggleRow(text: String, checked: Boolean, onChange: (Boolean) -> Uni
     Row(Modifier.fillMaxWidth().padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(text, color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onChange, colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF7FB8FF)))
+    }
+}
+
+/**
+ * Segmented control whose selection is a clear glass lens that glides between
+ * options with spring overshoot and stretches while it travels. The lens is
+ * its own layer, a sibling of the track rather than nested inside it.
+ */
+@Composable
+fun LiquidSegments(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    val density = LocalDensity.current
+    var width by remember { mutableStateOf(0) }
+    val seg = if (options.isEmpty()) 0f else width / options.size.toFloat()
+    val pos by androidx.compose.animation.core.animateFloatAsState(
+        selected.toFloat(), spring(dampingRatio = 0.55f, stiffness = 320f), label = "lens",
+    )
+    val stretch = abs(pos - selected).coerceAtMost(1f)
+    Box(
+        Modifier.fillMaxWidth().height(44.dp).onSizeChanged { width = it.width }
+    ) {
+        Box(
+            Modifier.matchParentSize().clip(RoundedCornerShape(22.dp))
+                .background(Color.White.copy(alpha = 0.07f))
+                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(22.dp))
+        )
+        if (seg > 0f) {
+            GlassBox(
+                Modifier
+                    .offset { IntOffset((seg * pos).roundToInt(), 0) }
+                    .graphicsLayer { scaleX = 1f + stretch * 0.35f; scaleY = 1f - stretch * 0.12f }
+                    .width(with(density) { seg.toDp() })
+                    .height(44.dp),
+                RoundedCornerShape(22.dp),
+                blur = 0.dp,
+                refract = true,
+                corner = 22.dp,
+            )
+        }
+        Row(Modifier.matchParentSize()) {
+            options.forEachIndexed { i, label ->
+                Box(
+                    Modifier.weight(1f).fillMaxSize()
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSelect(i) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(label, color = Color.White.copy(alpha = if (i == selected) 1f else 0.65f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
     }
 }
