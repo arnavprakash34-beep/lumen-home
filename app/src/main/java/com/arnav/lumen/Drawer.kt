@@ -344,7 +344,7 @@ fun CustomizePanel(store: LauncherStore, page: Int, onClose: () -> Unit, onGoToP
     val ctx = LocalContext.current
     BackHandler { onClose() }
     Box(
-        Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onClose() } },
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).pointerInput(Unit) { detectTapGestures { onClose() } },
         contentAlignment = Alignment.BottomCenter,
     ) {
         GlassBox(
@@ -356,7 +356,7 @@ fun CustomizePanel(store: LauncherStore, page: Int, onClose: () -> Unit, onGoToP
             RoundedCornerShape(32.dp),
             blur = 40.dp,
         ) {
-            Column(Modifier.background(Color.Black.copy(alpha = 0.25f)).padding(20.dp)) {
+            Column(Modifier.background(Color(0xFF0D1020).copy(alpha = 0.62f)).padding(20.dp)) {
                 Text("Customize", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(14.dp))
 
@@ -411,7 +411,11 @@ fun CustomizePanel(store: LauncherStore, page: Int, onClose: () -> Unit, onGoToP
                         color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
                     )
                     if (!WallEngine.systemIsLive && WallEngine.images == null) Pill("Allow access") {
-                        askRead.launch(if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_IMAGES else android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                        if (android.os.Build.VERSION.SDK_INT >= 30) {
+                            // Android only hands the wallpaper to apps with "All files access".
+                            open(ctx, android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                android.net.Uri.parse("package:" + ctx.packageName)))
+                        } else askRead.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
                     }
                 }
 

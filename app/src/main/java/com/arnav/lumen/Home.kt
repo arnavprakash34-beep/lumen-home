@@ -212,9 +212,10 @@ fun LauncherRoot(store: LauncherStore, homePresses: SharedFlow<Unit>) {
                         val vt = VelocityTracker()
                         var pull = 0f
                         detectVerticalDragGestures(
-                            onDragStart = { vt.resetTracking(); pull = 0f },
+                            onDragStart = { vt.resetTracking(); pull = 0f; android.util.Log.d("Lumen", "home drag start") },
                             onDragEnd = {
                                 val v = vt.calculateVelocity().y
+                                android.util.Log.d("Lumen", "home drag end v=$v drawer=${drawer.value} pull=$pull")
                                 if (drawer.value > 0f) settleDrawer(v) else if (pull > 140f) openDrawer(true)
                             },
                             onDragCancel = { settleDrawer(0f) },

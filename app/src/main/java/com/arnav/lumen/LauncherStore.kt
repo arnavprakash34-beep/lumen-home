@@ -141,7 +141,7 @@ class LauncherStore(private val ctx: Context) {
         val p0 = listOf(Widgets.item(Widgets.CLOCK).copy(h = ROWS))
         val p1 = listOf(Widgets.item(Widgets.WEATHER), Widgets.item(Widgets.CALENDAR), Widgets.item(Widgets.MUSIC)) + rest.take(8)
         val r2 = rest.drop(8).take(21)
-        val p2 = r2.mapIndexed { i, h -> if (i == 0) h.copy(w = 2, h = 2) else h }
+        val p2 = r2
         pages = listOf(p0, p1, p2).filter { it.isNotEmpty() }
         dock = dockKeys
         seeded = true

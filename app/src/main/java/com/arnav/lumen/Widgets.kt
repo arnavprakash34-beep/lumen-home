@@ -314,7 +314,7 @@ private fun MusicWidget(modifier: Modifier) {
         Row(Modifier.fillMaxSize().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.fillMaxHeight().aspectRatio(1f).clip(RoundedCornerShape(20.dp))
-                    .background(Brush.linearGradient(listOf(Color(0xFF7A6CFF), Color(0xFFFF6FA3)))),
+                    .background(Color.White.copy(alpha = 0.10f)),
                 contentAlignment = Alignment.Center,
             ) {
                 val a = MusicHub.art

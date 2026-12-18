@@ -71,7 +71,7 @@ fun GlassText(text: String, textSize: TextUnit, modifier: Modifier = Modifier, w
         // Glass body (an outline clock keeps the body almost clear).
         Text(
             text,
-            style = style.copy(color = Color.White.copy(alpha = if (outline) 0.12f else if (imgs == null) 0.35f else 1f)),
+            style = style.copy(color = Color.White.copy(alpha = if (outline) 0.12f else if (imgs == null) 0.10f else 1f)),
             modifier = Modifier
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .drawWithContent {
@@ -103,7 +103,9 @@ fun GlassText(text: String, textSize: TextUnit, modifier: Modifier = Modifier, w
         Text(
             text,
             style = style.copy(
-                brush = Brush.linearGradient(listOf(Color.White.copy(alpha = 0.70f), Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.40f))),
+                brush = Brush.linearGradient(
+                    if (imgs == null) listOf(Color.White.copy(alpha = 0.95f), Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.75f))
+                    else listOf(Color.White.copy(alpha = 0.70f), Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.40f))),
                 drawStyle = Stroke(if (outline) rimPx * 2.2f else rimPx),
             ),
         )
