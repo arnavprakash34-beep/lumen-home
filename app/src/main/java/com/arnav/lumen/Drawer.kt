@@ -421,6 +421,7 @@ fun CustomizePanel(store: LauncherStore, page: Int, onClose: () -> Unit, onGoToP
                 }
 
                 PanelLabel("Glass")
+                Text(WallEngine.glassStatus(store.wall), color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
                 LiquidSegments(GlassStyle.entries.map { it.label }, store.glass.ordinal) { store.setGlassStyle(GlassStyle.entries[it]) }
                 ToggleRow("Darker at night", store.adaptiveTint) { store.setAdaptive(it) }
                 ToggleRow("Icon labels", store.showLabels) { store.setLabels(it) }

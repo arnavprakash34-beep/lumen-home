@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.animation.togetherWith
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -105,7 +106,7 @@ fun GlassText(text: String, textSize: TextUnit, modifier: Modifier = Modifier, w
 private val Soft = TextStyle(color = Color.White.copy(alpha = 0.9f), shadow = Shadow(Color.Black.copy(alpha = 0.45f), Offset(0f, 2f), 8f))
 
 /** Lumen's own clock designs, each built from the same glass material. */
-enum class ClockStyle(val label: String) { BOLD("Bold"), STACKED("Stacked"), THIN("Thin"), OUTLINE("Outline"), DIAL("Dial"), CAPSULE("Capsule") }
+enum class ClockStyle(val label: String) { BOLD("Bold"), STACKED("Stacked"), THIN("Thin"), OUTLINE("Outline"), DEPTH("Depth"), RINGS("Rings"), DIAL("Dial"), CAPSULE("Capsule") }
 
 /** The home screen's headline clock in the chosen style. */
 @Composable
@@ -134,13 +135,23 @@ fun GlassClockWidget(modifier: Modifier = Modifier, style: ClockStyle = ClockSty
     }
     Box(modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 4.dp), contentAlignment = Alignment.CenterStart) {
         when (style) {
-            ClockStyle.BOLD -> Column { dateLine(); GlassText("$hh:$mm", 118.sp, weight = FontWeight.Bold) }
-            ClockStyle.THIN -> Column { dateLine(); GlassText("$hh:$mm", 124.sp, weight = FontWeight.Thin) }
-            ClockStyle.OUTLINE -> Column { dateLine(); GlassText("$hh:$mm", 120.sp, weight = FontWeight.Black, outline = true) }
+            ClockStyle.BOLD -> Column { dateLine(); RollingGlassTime("$hh:$mm", 118.sp, FontWeight.Bold) }
+            ClockStyle.THIN -> Column { dateLine(); RollingGlassTime("$hh:$mm", 124.sp, FontWeight.Thin) }
+            ClockStyle.OUTLINE -> Column { dateLine(); RollingGlassTime("$hh:$mm", 120.sp, FontWeight.Black, outline = true) }
+            ClockStyle.DEPTH -> Column { dateLine(); RollingGlassTime("$hh:$mm", 124.sp, FontWeight.Black, depth = true) }
+            ClockStyle.RINGS -> Row(verticalAlignment = Alignment.CenterVertically) {
+                GlassRings(now, "$hh:$mm", Modifier.size(180.dp))
+                Spacer(Modifier.width(16.dp))
+                Column {
+                    Text(now.format(DateTimeFormatter.ofPattern("EEEE")), style = Soft.copy(fontSize = 22.sp, fontWeight = FontWeight.SemiBold))
+                    Text(now.format(DateTimeFormatter.ofPattern("d MMMM")), style = Soft.copy(fontSize = 16.sp))
+                    if (w != null) Text("${w.temp}° ${WeatherHub.describe(w.code)}", style = Soft.copy(fontSize = 14.sp))
+                }
+            }
             ClockStyle.STACKED -> Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy((-26).dp)) {
-                    GlassText(hh.padStart(2, '0'), 96.sp, weight = FontWeight.Black)
-                    GlassText(mm, 96.sp, weight = FontWeight.Black)
+                    RollingGlassTime(hh.padStart(2, '0'), 96.sp, FontWeight.Black, depth = true)
+                    RollingGlassTime(mm, 96.sp, FontWeight.Black, depth = true)
                 }
                 Spacer(Modifier.width(14.dp))
                 Column {
@@ -204,5 +215,64 @@ private fun GlassDial(now: LocalDateTime, modifier: Modifier) {
             hand(sec * 6.0, r * 0.78f, r * 0.016f, Color(0xFFFF4FB0))
             drawCircle(Color.White, r * 0.05f, c)
         }
+    }
+}
+
+/**
+ * Time where each digit rolls in with a spring when it changes. With [depth],
+ * a second, fainter glass layer sits behind and shifts as the phone tilts,
+ * so the numbers look like thick layered glass.
+ */
+@Composable
+fun RollingGlassTime(text: String, textSize: TextUnit, weight: FontWeight, outline: Boolean = false, depth: Boolean = false) {
+    Box {
+        if (depth) {
+            Text(
+                text,
+                style = TextStyle(fontSize = textSize, fontWeight = weight, letterSpacing = (-0.04f * textSize.value).sp, lineHeight = textSize,
+                    brush = Brush.linearGradient(listOf(Color(0xFF8B7BFF).copy(alpha = 0.55f), Color(0xFF3BD9FF).copy(alpha = 0.45f)))),
+                modifier = Modifier.graphicsLayer {
+                    translationX = -DeviceTilt.x * 14.dp.toPx() + 6.dp.toPx()
+                    translationY = -DeviceTilt.y * 10.dp.toPx() + 6.dp.toPx()
+                }.blur(2.dp),
+            )
+        }
+        Row {
+            text.forEachIndexed { i, ch ->
+                androidx.compose.animation.AnimatedContent(
+                    targetState = ch,
+                    transitionSpec = {
+                        (androidx.compose.animation.slideInVertically(androidx.compose.animation.core.spring(dampingRatio = 0.62f, stiffness = 260f)) { -it } +
+                            androidx.compose.animation.fadeIn()) togetherWith
+                            (androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.spring(stiffness = 260f)) { it } +
+                                androidx.compose.animation.fadeOut())
+                    },
+                    label = "digit$i",
+                ) { c -> GlassText(c.toString(), textSize, weight = weight, outline = outline) }
+            }
+        }
+    }
+}
+
+/** Glass disc with neon progress rings for the hour and minute, time in the middle. */
+@Composable
+private fun GlassRings(now: LocalDateTime, time: String, modifier: Modifier) {
+    Box(modifier, contentAlignment = Alignment.Center) {
+        GlassBox(Modifier.fillMaxSize(), androidx.compose.foundation.shape.CircleShape, blur = 4.dp, refract = true)
+        androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+            val stroke = size.minDimension * 0.055f
+            val minuteFrac = (now.minute + now.second / 60f) / 60f
+            val hourFrac = ((now.hour % 12) + now.minute / 60f) / 12f
+            fun ring(inset: Float, frac: Float, colors: List<Color>) {
+                val tl = Offset(inset, inset)
+                val sz = androidx.compose.ui.geometry.Size(size.width - inset * 2, size.height - inset * 2)
+                drawArc(Color.White.copy(alpha = 0.12f), 0f, 360f, false, tl, sz, style = Stroke(stroke))
+                drawArc(Brush.sweepGradient(colors), -90f, 360f * frac, false, tl, sz,
+                    style = Stroke(stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+            }
+            ring(stroke * 1.4f, minuteFrac, listOf(Color(0xFF00E5FF), Color(0xFF7B5CFF), Color(0xFFFF2BD6), Color(0xFF00E5FF)))
+            ring(stroke * 3.2f, hourFrac, listOf(Color(0xFFFFB03B), Color(0xFFFF2BD6), Color(0xFFFFB03B)))
+        }
+        GlassText(time, 36.sp, weight = FontWeight.Bold)
     }
 }

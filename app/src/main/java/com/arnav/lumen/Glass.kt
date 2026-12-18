@@ -207,9 +207,9 @@ half4 main(float2 coord) {
     float2 c = size * 0.5;
     float2 p = coord - c;
     float d = sdRound(p, c, radius);
-    float band = depth * 2.4;
+    float band = depth * 3.2;
     float t = clamp(-d / band, 0.0, 1.0);
-    float bend = pow(1.0 - t, 3.0);
+    float bend = pow(1.0 - t, 2.2);
     float2 e = float2(1.0, 0.0);
     float2 n = float2(sdRound(p + e.xy, c, radius) - sdRound(p - e.xy, c, radius),
                       sdRound(p + e.yx, c, radius) - sdRound(p - e.yx, c, radius));
@@ -257,7 +257,7 @@ fun GlassBox(
     val fill = when {
         real -> g.style.realFill + if (g.night) 0.06f else 0f
         else -> g.style.fill + if (g.night) 0.14f else 0f
-    }.coerceAtMost(0.7f) * (if (refract) 0.35f else 0.75f)
+    }.coerceAtMost(0.7f) * (if (refract) 0.25f else 0.45f)
     val rim = g.style.edge
     val shader = remember { if (Build.VERSION.SDK_INT >= 33) RuntimeShader(REFRACT_AGSL) else null }
 
@@ -298,17 +298,17 @@ fun GlassBox(
                 if (shader != null && Build.VERSION.SDK_INT >= 33) {
                     val w = size.width; val h = size.height
                     // Lenses see a crisp wallpaper; cards and panels see the frosted one.
-                    val src = if (refract) imgs.sharpAndroid else if (blur < 10.dp) imgs.soft else imgs.frost
-                    val k = if (refract) 1f else if (blur < 10.dp) 2f else 4f
+                    val src = if (refract) imgs.sharpAndroid else imgs.soft
+                    val k = if (refract) 1f else 2f
                     val m = android.graphics.Matrix().apply { setScale(k, k); postTranslate(-o.x, -o.y) }
                     val bs = android.graphics.BitmapShader(src, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
                     bs.setLocalMatrix(m)
                     shader.setInputShader("content", bs)
                     shader.setFloatUniform("size", w, h)
                     shader.setFloatUniform("radius", (cornerPx ?: (minOf(w, h) * 0.3f)).coerceAtMost(minOf(w, h) / 2f))
-                    shader.setFloatUniform("depth", minOf(w, h) * if (refract) 0.18f else 0.07f)
-                    shader.setFloatUniform("chroma", if (refract) 0.28f else 0.18f)
-                    shader.setFloatUniform("magnify", if (refract) 0.06f else 0.0f)
+                    shader.setFloatUniform("depth", minOf(w, h) * if (refract) 0.26f else 0.14f)
+                    shader.setFloatUniform("chroma", if (refract) 0.35f else 0.25f)
+                    shader.setFloatUniform("magnify", if (refract) 0.10f else 0.04f)
                     shader.setFloatUniform("light", -0.55f - DeviceTilt.x * 0.8f, -0.85f - DeviceTilt.y * 0.6f)
                     drawRect(androidx.compose.ui.graphics.ShaderBrush(shader))
                 } else {

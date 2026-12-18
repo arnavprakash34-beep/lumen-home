@@ -48,6 +48,15 @@ object WallEngine {
     /** True when the phone's wallpaper is a live/video wallpaper (shown through, glass is tinted). */
     var systemIsLive by mutableStateOf(false); private set
 
+    /** Plain-language reason shown in Customize so it's clear whether real glass is on. */
+    fun glassStatus(style: WallStyle): String = when {
+        Build.VERSION.SDK_INT < 33 -> "Real glass needs Android 13 or newer; using frosted glass."
+        images != null -> "Real glass is ON: panels bend and split the wallpaper at their edges."
+        style == WallStyle.SYSTEM && systemIsLive -> "Real glass is OFF: video wallpapers can't be read by other apps. Pick Photo for real glass."
+        style == WallStyle.SYSTEM -> "Real glass is OFF: tap Allow access below so glass can bend your wallpaper."
+        else -> "Preparing wallpaper…"
+    }
+
     fun colorAt(p: Offset): androidx.compose.ui.graphics.Color? {
         val f = images?.frost ?: return null
         val x = (p.x / 4f).toInt().coerceIn(0, f.width - 1)
@@ -120,7 +129,7 @@ object WallEngine {
             }
             img.asAndroidBitmap()
         }
-        val soft = blurred(sharp, 2, 5)
+        val soft = blurred(sharp, 2, 3)
         val frost = blurred(sharp, 4, 12)
         return Images(key, sharp.asImageBitmap(), soft, frost)
     }
