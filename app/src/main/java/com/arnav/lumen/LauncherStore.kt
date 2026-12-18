@@ -19,6 +19,8 @@ data class HomeItem(
     val h: Int = 1,
     val children: List<String> = emptyList(),
     val title: String = "",
+    val col: Int = -1,
+    val row: Int = -1,
 )
 
 data class Sticker(val id: Long, val emoji: String, val page: Int, val x: Float, val y: Float)
@@ -54,33 +56,33 @@ const val ROWS = 6
 
 data class Placed(val item: HomeItem, val col: Int, val row: Int)
 
-/** First-fit packing of items of any size into a 4-column grid, in order. Returns placements and rows used. */
+/** Items with a saved cell keep it; the rest fill the first free space, in order. */
 fun pack(items: List<HomeItem>, cols: Int = GRID_COLS): Pair<List<Placed>, Int> {
     val occ = mutableListOf<BooleanArray>()
     fun ensure(r: Int) { while (occ.size <= r) occ.add(BooleanArray(cols)) }
     fun fits(r: Int, c: Int, w: Int, h: Int): Boolean {
-        if (c + w > cols) return false
+        if (c < 0 || r < 0 || c + w > cols) return false
         for (dr in 0 until h) {
             ensure(r + dr)
             for (dc in 0 until w) if (occ[r + dr][c + dc]) return false
         }
         return true
     }
+    fun mark(r: Int, c: Int, w: Int, h: Int) { for (dr in 0 until h) for (dc in 0 until w) occ[r + dr][c + dc] = true }
     val out = mutableListOf<Placed>()
+    val pending = mutableListOf<HomeItem>()
     for (item in items) {
-        val w = item.w.coerceIn(1, cols)
-        val h = item.h.coerceAtLeast(1)
+        val w = item.w.coerceIn(1, cols); val h = item.h.coerceAtLeast(1)
+        if (item.col >= 0 && item.row >= 0 && item.row + h <= ROWS && fits(item.row, item.col, w, h)) {
+            mark(item.row, item.col, w, h); out.add(Placed(item, item.col, item.row))
+        } else pending.add(item)
+    }
+    for (item in pending) {
+        val w = item.w.coerceIn(1, cols); val h = item.h.coerceAtLeast(1)
         var r = 0
         var done = false
         while (!done) {
-            for (c in 0 until cols) {
-                if (fits(r, c, w, h)) {
-                    for (dr in 0 until h) for (dc in 0 until w) occ[r + dr][c + dc] = true
-                    out.add(Placed(item, c, r))
-                    done = true
-                    break
-                }
-            }
+            for (c in 0 until cols) if (fits(r, c, w, h)) { mark(r, c, w, h); out.add(Placed(item, c, r)); done = true; break }
             r++
         }
     }
@@ -104,9 +106,11 @@ class LauncherStore(private val ctx: Context) {
     var motion by mutableStateOf(false); private set
     var adaptiveTint by mutableStateOf(true); private set
     var showLabels by mutableStateOf(true); private set
-    var clockStyle by mutableStateOf(ClockStyle.BOLD); private set
+    var clockStyle by mutableStateOf(ClockStyle.TALL); private set
     var launches by mutableStateOf<Map<String, Int>>(emptyMap()); private set
     var resumeTick by mutableIntStateOf(0)
+
+    private var pendingTallClock = false
 
     init { restore() }
 
@@ -115,6 +119,7 @@ class LauncherStore(private val ctx: Context) {
         apps = list
         byKey = list.associateBy { it.key }
         if (!seeded && list.isNotEmpty()) seed(list)
+        if (pendingTallClock) { pendingTallClock = false; clockStyle = ClockStyle.TALL; resizeWidget(Widgets.CLOCK, 4, 4) }
     }
 
     fun isValid(item: HomeItem) = when (item.kind) {
@@ -133,9 +138,9 @@ class LauncherStore(private val ctx: Context) {
         }
         for (a in list) if (dockKeys.size < 4 && a.key !in dockKeys) dockKeys.add(a.key)
         val rest = list.filter { it.key !in dockKeys }.map { HomeItem(it.key) }
-        val p0 = listOf(Widgets.item(Widgets.CLOCK), Widgets.item(Widgets.WEATHER), Widgets.item(Widgets.CALENDAR)) + rest.take(8)
-        val p1 = listOf(Widgets.item(Widgets.MUSIC), Widgets.item(Widgets.TOGGLES)) + rest.drop(8).take(12)
-        val r2 = rest.drop(20).take(21)
+        val p0 = listOf(Widgets.item(Widgets.CLOCK).copy(h = 4)) + rest.take(8)
+        val p1 = listOf(Widgets.item(Widgets.WEATHER), Widgets.item(Widgets.CALENDAR), Widgets.item(Widgets.MUSIC)) + rest.drop(8).take(8)
+        val r2 = rest.drop(16).take(21)
         val p2 = r2.mapIndexed { i, h -> if (i == 0) h.copy(w = 2, h = 2) else h }
         pages = listOf(p0, p1, p2).filter { it.isNotEmpty() }
         dock = dockKeys
@@ -171,7 +176,7 @@ class LauncherStore(private val ctx: Context) {
     fun moveToPage(page: Int, key: String, target: Int) {
         val item = pages.getOrNull(page)?.firstOrNull { it.key == key } ?: return
         pages = pages.mapIndexed { i, p -> if (i == page) p.filter { it.key != key } else p }
-        placeFrom(target.coerceAtLeast(0), item)
+        placeFrom(target.coerceAtLeast(0), item.copy(col = -1, row = -1))
     }
 
     fun remove(page: Int, key: String) {
@@ -211,13 +216,51 @@ class LauncherStore(private val ctx: Context) {
         save()
     }
 
+    /** Pins every item on the page to the cell it currently shows in. */
+    private fun frozen(page: Int): List<HomeItem> {
+        val p = pages.getOrNull(page) ?: return emptyList()
+        val placed = pack(p.filter { isValid(it) }).first.associateBy { it.item.key }
+        return p.map { it -> placed[it.key]?.let { pl -> it.copy(col = pl.col, row = pl.row) } ?: it }
+    }
+
+    /** Drops [key] at a cell: empty space places it, a same-size item swaps with it. */
+    fun placeAt(page: Int, key: String, col: Int, row: Int): Boolean {
+        val items = frozen(page)
+        val me = items.firstOrNull { it.key == key } ?: return false
+        if (col < 0 || row < 0 || col + me.w > GRID_COLS || row + me.h > ROWS) return false
+        fun overlaps(o: HomeItem) = o.key != key && o.col < col + me.w && col < o.col + o.w && o.row < row + me.h && row < o.row + o.h
+        val hits = items.filter { overlaps(it) }
+        val next = when {
+            hits.isEmpty() -> items.map { if (it.key == key) it.copy(col = col, row = row) else it }
+            hits.size == 1 && hits[0].w == me.w && hits[0].h == me.h ->
+                items.map { when (it.key) { key -> it.copy(col = col, row = row); hits[0].key -> it.copy(col = me.col, row = me.row); else -> it } }
+            else -> return false
+        }
+        setPage(page, next)
+        return true
+    }
+
+    /** Resizes a widget; anything that no longer fits moves to the next page. */
+    fun resizeWidget(key: String, w: Int, h: Int) {
+        val page = pages.indexOfFirst { p -> p.any { it.key == key } }
+        if (page < 0) return
+        var list = pages[page].map { if (it.key == key) it.copy(w = w, h = h, col = 0, row = 0) else it.copy(col = -1, row = -1) }
+        val spill = mutableListOf<HomeItem>()
+        while (!fitsPage(list)) {
+            val victim = list.lastOrNull { it.key != key } ?: break
+            list = list - victim; spill.add(0, victim)
+        }
+        setPage(page, list)
+        spill.forEach { placeFrom(page + 1, it) }
+    }
+
     // ---------- folders ----------
     fun mergeIntoFolder(page: Int, draggedKey: String, targetKey: String) {
         val p = pages.getOrNull(page) ?: return
         val dragged = p.firstOrNull { it.key == draggedKey && it.kind == Kind.APP } ?: return
         val target = p.firstOrNull { it.key == targetKey } ?: return
         val replacement = when (target.kind) {
-            Kind.APP -> HomeItem("f:" + System.currentTimeMillis(), Kind.FOLDER, 1, 1, listOf(target.key, dragged.key), "Folder")
+            Kind.APP -> HomeItem("f:" + System.currentTimeMillis(), Kind.FOLDER, 1, 1, listOf(target.key, dragged.key), "Folder", target.col, target.row)
             Kind.FOLDER -> target.copy(children = target.children + dragged.key)
             Kind.WIDGET -> return
         }
@@ -230,7 +273,7 @@ class LauncherStore(private val ctx: Context) {
         val left = folder.children - child
         val next = p.map {
             if (it.key != folderKey) it
-            else if (left.size == 1) HomeItem(left.first()) else it.copy(children = left)
+            else if (left.size == 1) HomeItem(left.first(), col = it.col, row = it.row) else it.copy(children = left)
         }
         pages = pages.mapIndexed { i, pg -> if (i == page) next else pg }
         placeFrom(page, HomeItem(child))
@@ -265,7 +308,11 @@ class LauncherStore(private val ctx: Context) {
     fun updateMotion(v: Boolean) { motion = v; save() }
     fun setAdaptive(v: Boolean) { adaptiveTint = v; save() }
     fun setLabels(v: Boolean) { showLabels = v; save() }
-    fun chooseClock(s: ClockStyle) { clockStyle = s; save() }
+    fun chooseClock(s: ClockStyle) {
+        clockStyle = s
+        resizeWidget(Widgets.CLOCK, 4, if (s.tall) 4 else 2)
+        save()
+    }
 
     fun recordLaunch(key: String) {
         launches = launches + (key to ((launches[key] ?: 0) + 1)); save()
@@ -274,12 +321,12 @@ class LauncherStore(private val ctx: Context) {
     // ---------- persistence ----------
     private fun itemJson(h: HomeItem) = JSONObject()
         .put("k", h.key).put("t", h.kind.name).put("w", h.w).put("h", h.h)
-        .put("c", JSONArray().apply { h.children.forEach { put(it) } }).put("n", h.title)
+        .put("c", JSONArray().apply { h.children.forEach { put(it) } }).put("n", h.title).put("x", h.col).put("y", h.row)
 
     private fun save() {
         val o = JSONObject()
         o.put("seeded", seeded)
-        o.put("v", 4)
+        o.put("v", 5)
         o.put("pages", JSONArray().apply { pages.forEach { p -> put(JSONArray().apply { p.forEach { put(itemJson(it)) } }) } })
         o.put("dock", JSONArray().apply { dock.forEach { put(it) } })
         o.put("stickers", JSONArray().apply {
@@ -316,6 +363,8 @@ class LauncherStore(private val ctx: Context) {
                             h = h.optInt("h", 1),
                             children = if (c == null) emptyList() else (0 until c.length()).map { c.getString(it) },
                             title = h.optString("n", ""),
+                            col = h.optInt("x", -1),
+                            row = h.optInt("y", -1),
                         )
                     }
                 }.ifEmpty { listOf(emptyList()) }
@@ -332,9 +381,10 @@ class LauncherStore(private val ctx: Context) {
             wall = runCatching { WallStyle.valueOf(o.optString("wall")) }.getOrDefault(WallStyle.SYSTEM)
             motion = o.optBoolean("motion", false)
             if (o.optInt("v", 2) < 4) { wall = WallStyle.SYSTEM; motion = false }
+            if (o.optInt("v", 2) < 5) pendingTallClock = true
             adaptiveTint = o.optBoolean("adaptive", true)
             showLabels = o.optBoolean("labels", true)
-            clockStyle = runCatching { ClockStyle.valueOf(o.optString("clock")) }.getOrDefault(ClockStyle.BOLD)
+            clockStyle = runCatching { ClockStyle.valueOf(o.optString("clock")) }.getOrDefault(ClockStyle.TALL)
             o.optJSONObject("launches")?.let { l -> launches = l.keys().asSequence().associateWith { l.getInt(it) } }
         } catch (_: Exception) {
             seeded = false

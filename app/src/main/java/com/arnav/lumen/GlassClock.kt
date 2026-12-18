@@ -53,12 +53,18 @@ import java.time.format.DateTimeFormatter
  * soft shadow underneath, so the numbers read as clear glass shapes.
  */
 @Composable
-fun GlassText(text: String, textSize: TextUnit, modifier: Modifier = Modifier, weight: FontWeight = FontWeight.SemiBold, outline: Boolean = false) {
+fun GlassText(text: String, textSize: TextUnit, modifier: Modifier = Modifier, weight: FontWeight = FontWeight.SemiBold, outline: Boolean = false, squeeze: Float = 1f, family: androidx.compose.ui.text.font.FontFamily? = null) {
     val wall = LocalWall.current
     val density = LocalDensity.current
     val origin = remember { mutableStateOf(Offset.Zero) }
     val imgs = WallEngine.images
-    val style = TextStyle(fontSize = textSize, fontWeight = weight, letterSpacing = (-0.04f * textSize.value).sp, lineHeight = textSize * 1.0f)
+    val style = TextStyle(
+        fontSize = textSize, fontWeight = weight, fontFamily = family,
+        letterSpacing = (-0.04f * textSize.value * squeeze).sp, lineHeight = textSize * 0.86f,
+        textGeometricTransform = if (squeeze != 1f) androidx.compose.ui.text.style.TextGeometricTransform(scaleX = squeeze) else null,
+        lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
+            androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center, androidx.compose.ui.text.style.LineHeightStyle.Trim.Both),
+    )
     val rimPx = with(density) { 1.6.dp.toPx() }
 
     Box(modifier.onGloballyPositioned { origin.value = it.positionInRoot() }) {
@@ -82,21 +88,24 @@ fun GlassText(text: String, textSize: TextUnit, modifier: Modifier = Modifier, w
                                 filterQuality = FilterQuality.Low,
                             )
                         }
-                        drawRect(Color.White.copy(alpha = 0.20f), blendMode = BlendMode.SrcAtop)
+                        val behind = WallEngine.colorAt(origin.value + Offset(size.width / 2f, size.height / 2f)) ?: Color.White
+                        drawRect(androidx.compose.ui.graphics.lerp(Color.White, behind, 0.35f).copy(alpha = 0.10f), blendMode = BlendMode.SrcAtop)
                     }
                     drawRect(
-                        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.42f), Color.Transparent), endY = size.height * 0.55f),
+                        Brush.radialGradient(listOf(Color.White.copy(alpha = 0.26f), Color.Transparent),
+                            center = Offset(size.width * (0.10f - DeviceTilt.x * 0.45f), size.height * (0f - DeviceTilt.y * 0.35f)),
+                            radius = size.maxDimension * 0.55f),
                         blendMode = BlendMode.SrcAtop,
                     )
                 },
         )
         // Faint prism fringe and a bright rim.
-        Text(text, style = style.copy(color = Color(0xFFFF4F9A).copy(alpha = 0.35f), drawStyle = Stroke(rimPx)), modifier = Modifier.offset(x = 0.8.dp))
-        Text(text, style = style.copy(color = Color(0xFF4FDBFF).copy(alpha = 0.35f), drawStyle = Stroke(rimPx)), modifier = Modifier.offset(x = (-0.8).dp))
+        Text(text, style = style.copy(color = Color(0xFFFF3B8D).copy(alpha = 0.18f), drawStyle = Stroke(rimPx)), modifier = Modifier.offset(x = 0.8.dp))
+        Text(text, style = style.copy(color = Color(0xFF3BD9FF).copy(alpha = 0.18f), drawStyle = Stroke(rimPx)), modifier = Modifier.offset(x = (-0.8).dp))
         Text(
             text,
             style = style.copy(
-                brush = Brush.linearGradient(listOf(Color.White.copy(alpha = 0.95f), Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.55f))),
+                brush = Brush.linearGradient(listOf(Color.White.copy(alpha = 0.70f), Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.40f))),
                 drawStyle = Stroke(if (outline) rimPx * 2.2f else rimPx),
             ),
         )
@@ -106,7 +115,7 @@ fun GlassText(text: String, textSize: TextUnit, modifier: Modifier = Modifier, w
 private val Soft = TextStyle(color = Color.White.copy(alpha = 0.9f), shadow = Shadow(Color.Black.copy(alpha = 0.45f), Offset(0f, 2f), 8f))
 
 /** Lumen's own clock designs, each built from the same glass material. */
-enum class ClockStyle(val label: String) { BOLD("Bold"), STACKED("Stacked"), THIN("Thin"), OUTLINE("Outline"), DEPTH("Depth"), RINGS("Rings"), DIAL("Dial"), CAPSULE("Capsule") }
+enum class ClockStyle(val label: String, val tall: Boolean = false) { TALL("Tall", true), TALL_STACK("Tall stack", true), BOLD("Bold"), STACKED("Stacked"), THIN("Thin"), OUTLINE("Outline"), DEPTH("Depth"), RINGS("Rings"), DIAL("Dial"), CAPSULE("Capsule") }
 
 /** The home screen's headline clock in the chosen style. */
 @Composable
@@ -135,6 +144,7 @@ fun GlassClockWidget(modifier: Modifier = Modifier, style: ClockStyle = ClockSty
     }
     Box(modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 4.dp), contentAlignment = Alignment.CenterStart) {
         when (style) {
+            ClockStyle.TALL, ClockStyle.TALL_STACK -> TallGlassClock(hh.padStart(2, '0'), mm, stacked = style == ClockStyle.TALL_STACK, dateLine = dateLine)
             ClockStyle.BOLD -> Column { dateLine(); RollingGlassTime("$hh:$mm", 118.sp, FontWeight.Bold) }
             ClockStyle.THIN -> Column { dateLine(); RollingGlassTime("$hh:$mm", 124.sp, FontWeight.Thin) }
             ClockStyle.OUTLINE -> Column { dateLine(); RollingGlassTime("$hh:$mm", 120.sp, FontWeight.Black, outline = true) }
@@ -274,5 +284,50 @@ private fun GlassRings(now: LocalDateTime, time: String, modifier: Modifier) {
             ring(stroke * 3.2f, hourFrac, listOf(Color(0xFFFFB03B), Color(0xFFFF2BD6), Color(0xFFFFB03B)))
         }
         GlassText(time, 36.sp, weight = FontWeight.Bold)
+    }
+}
+
+private val Condensed = androidx.compose.ui.text.font.FontFamily(android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.NORMAL))
+
+/**
+ * Lumen's tall clock: narrow glass numerals sized to fill the space they're
+ * given, the wallpaper showing through them, digits rolling on change.
+ */
+@Composable
+private fun TallGlassClock(hh: String, mm: String, stacked: Boolean, dateLine: @Composable () -> Unit) {
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        dateLine()
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+            val density = LocalDensity.current
+            val lines = if (stacked) 2 else 1
+            val chars = if (stacked) 2 else 5
+            val fsDp = (maxHeight.value / lines) * 1.12f
+            val fs = with(density) { fsDp.dp.toSp() }
+            // Narrow the numerals so the row fits the width.
+            val squeeze = (maxWidth.value / (fsDp * 0.56f * chars)).coerceIn(0.28f, 1f)
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy((-fsDp * 0.12f).dp)) {
+                if (stacked) {
+                    TallRow(hh, fs, squeeze); TallRow(mm, fs, squeeze)
+                } else TallRow("$hh:$mm", fs, squeeze)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TallRow(text: String, fs: TextUnit, squeeze: Float) {
+    Row {
+        text.forEachIndexed { i, ch ->
+            androidx.compose.animation.AnimatedContent(
+                targetState = ch,
+                transitionSpec = {
+                    (androidx.compose.animation.slideInVertically(androidx.compose.animation.core.spring(dampingRatio = 0.7f, stiffness = 220f)) { -it / 3 } +
+                        androidx.compose.animation.fadeIn()) togetherWith
+                        (androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.spring(stiffness = 220f)) { it / 3 } +
+                            androidx.compose.animation.fadeOut())
+                },
+                label = "tall$i",
+            ) { c -> GlassText(c.toString(), fs, weight = FontWeight.Light, squeeze = squeeze, family = Condensed) }
+        }
     }
 }

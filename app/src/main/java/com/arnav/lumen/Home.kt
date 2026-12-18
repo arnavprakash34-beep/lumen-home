@@ -21,6 +21,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -313,7 +314,7 @@ private fun HomePage(
     var dragPos by remember { mutableStateOf(Offset.Zero) }
     var grab by remember { mutableStateOf(Offset.Zero) }
     var folderTarget by remember { mutableStateOf<String?>(null) }
-    var lastHover by remember { mutableStateOf<String?>(null) }
+    var dropCell by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var menuKey by remember { mutableStateOf<String?>(null) }
     var gridOrigin by remember { mutableStateOf(Offset.Zero) }
 
@@ -351,6 +352,7 @@ private fun HomePage(
             fun onMove() {
                 val k = dragKey ?: return
                 val dragged = itemsNow.firstOrNull { it.key == k } ?: return
+                // Folder: finger held over the middle of another app.
                 val col = (dragPos.x / cwPx).toInt().coerceIn(0, GRID_COLS - 1)
                 val row = (dragPos.y / chPx).toInt().coerceIn(0, ROWS - 1)
                 val hover = placedNow.firstOrNull {
@@ -360,26 +362,42 @@ private fun HomePage(
                     (hover.item.kind == Kind.APP || hover.item.kind == Kind.FOLDER)
                 ) {
                     val center = Offset((hover.col + 0.5f) * cwPx, (hover.row + 0.42f) * chPx)
-                    if ((dragPos - center).getDistance() < min(cwPx, chPx) * 0.26f) {
+                    if ((dragPos - center).getDistance() < min(cwPx, chPx) * 0.24f) {
                         if (folderTarget != hover.item.key) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         folderTarget = hover.item.key
                         return
                     }
                 }
                 folderTarget = null
-                if (hover == null) { lastHover = null; return }
-                if (hover.item.key != lastHover) {
-                    lastHover = hover.item.key
-                    val idx = itemsNow.indexOfFirst { it.key == hover.item.key }
-                    if (idx >= 0) store.moveTo(page, k, idx)
-                }
+                // Landing cell follows the item's top-left corner, snapped to the grid.
+                val tl = dragPos - grab
+                val tc = (tl.x / cwPx).roundToInt().coerceIn(0, GRID_COLS - dragged.w.coerceAtMost(GRID_COLS))
+                val tr = (tl.y / chPx).roundToInt().coerceIn(0, (ROWS - dragged.h).coerceAtLeast(0))
+                if (dropCell != tc to tr) { dropCell = tc to tr; haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
             }
 
             fun onDrop() {
                 val k = dragKey ?: return
-                folderTarget?.let { store.mergeIntoFolder(page, k, it) }
-                dragKey = null; folderTarget = null; lastHover = null
+                val ft = folderTarget
+                if (ft != null) store.mergeIntoFolder(page, k, ft)
+                else dropCell?.let { (c, r) -> store.placeAt(page, k, c, r) }
+                dragKey = null; folderTarget = null; dropCell = null
                 onDragging(false)
+            }
+
+            // Where the item will land.
+            val landing = dropCell
+            val draggedItem = dragKey?.let { k -> items.firstOrNull { it.key == k } }
+            if (landing != null && draggedItem != null && folderTarget == null) {
+                Box(
+                    Modifier
+                        .offset(cellW * landing.first, cellH * landing.second)
+                        .size(cellW * draggedItem.w, cellH * draggedItem.h)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .border(1.5.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(24.dp))
+                )
             }
 
             placed.forEach { p ->
@@ -420,7 +438,7 @@ private fun HomePage(
                                     dragKey = item.key
                                     grab = local
                                     dragPos = rootPos.value + local - gridOrigin
-                                    lastHover = null
+                                    dropCell = p.col to p.row
                                     onDragging(true)
                                 },
                                 onDrag = { local ->
@@ -430,7 +448,7 @@ private fun HomePage(
                                 onRelease = { moved ->
                                     if (moved) onDrop()
                                     else {
-                                        dragKey = null; folderTarget = null; onDragging(false)
+                                        dragKey = null; folderTarget = null; dropCell = null; onDragging(false)
                                         menuKey = item.key
                                     }
                                 },
