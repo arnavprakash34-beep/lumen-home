@@ -39,7 +39,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         super.onResume()
         // Picks up installs and uninstalls whenever the home screen comes back.
         store.resumeTick++
-        sensors?.getDefaultSensor(Sensor.TYPE_GRAVITY)?.let { sensors?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+        sensors?.getDefaultSensor(Sensor.TYPE_GRAVITY)?.let { sensors?.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
         lifecycleScope.launch { store.refreshApps() }
         lifecycleScope.launch { WeatherHub.refresh(applicationContext) }
         lifecycleScope.launch { CalendarHub.refresh(applicationContext) }
@@ -56,8 +56,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         // Low-pass the gravity vector so highlights drift rather than jitter.
         val tx = (-e.values[0] / 9.81f).coerceIn(-1f, 1f)
         val ty = ((e.values[1] / 9.81f) - 0.6f).coerceIn(-1f, 1f)
-        DeviceTilt.x += (tx - DeviceTilt.x) * 0.12f
-        DeviceTilt.y += (ty - DeviceTilt.y) * 0.12f
+        val nx = DeviceTilt.x + (tx - DeviceTilt.x) * 0.15f
+        val ny = DeviceTilt.y + (ty - DeviceTilt.y) * 0.15f
+        // Only redraw for visible changes, so the home screen stays idle when still.
+        if (kotlin.math.abs(nx - DeviceTilt.x) > 0.01f || kotlin.math.abs(ny - DeviceTilt.y) > 0.01f) { DeviceTilt.x = nx; DeviceTilt.y = ny }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}

@@ -131,15 +131,13 @@ fun LauncherRoot(store: LauncherStore, homePresses: SharedFlow<Unit>) {
         }
     }
 
-    LaunchedEffect(store.motion) {
-        if (!store.motion) return@LaunchedEffect
-        val base = clock.time
-        val start = withFrameNanos { it }
-        while (true) withFrameNanos { clock.time = base + (it - start) / 1_000_000_000f }
+    LaunchedEffect(store.wall, screen) {
+        WallEngine.refreshSystem()
+        WallEngine.prepare(ctx, store.wall, screen.width, screen.height)
     }
-    LaunchedEffect(pager) {
-        val shift = with(density) { 70.dp.toPx() }
-        snapshotFlow { pager.currentPage + pager.currentPageOffsetFraction }.collect { clock.parallax = -it * shift }
+    LaunchedEffect(store.resumeTick) {
+        // The phone's wallpaper may have changed while we were away.
+        if (store.wall == WallStyle.SYSTEM) { WallEngine.refreshSystem(); WallEngine.prepare(ctx, store.wall, screen.width, screen.height) }
     }
 
     fun openDrawer(search: Boolean) { searchFirst = search; scope.launch { drawer.animateTo(1f, DrawerSpring) } }
@@ -190,11 +188,12 @@ fun LauncherRoot(store: LauncherStore, homePresses: SharedFlow<Unit>) {
                     }
                 }
         ) {
-            if (store.wall != WallStyle.SYSTEM) {
-                Canvas(Modifier.fillMaxSize()) { drawWallpaper(wallSpec, Offset.Zero) }
-            } else {
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (night) 0.32f else 0.06f)))
+            val imgs = WallEngine.images
+            if (store.wall != WallStyle.SYSTEM && imgs != null) {
+                Canvas(Modifier.fillMaxSize()) { drawImage(imgs.sharp) }
             }
+            // The phone's own wallpaper (picture or video) shows through when "Phone wallpaper" is chosen.
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (night) 0.28f else 0.08f)))
 
             Column(
                 Modifier
@@ -204,7 +203,6 @@ fun LauncherRoot(store: LauncherStore, homePresses: SharedFlow<Unit>) {
                         val s = 1f - 0.07f * p
                         scaleX = s; scaleY = s
                         alpha = 1f - 0.8f * p
-                        renderEffect = if (Build.VERSION.SDK_INT >= 31 && p > 0.01f) BlurEffect(p * 70f, p * 70f, TileMode.Clamp) else null
                     }
                     .statusBarsPadding()
                     .navigationBarsPadding()
@@ -242,8 +240,6 @@ fun LauncherRoot(store: LauncherStore, homePresses: SharedFlow<Unit>) {
                             val s = 1f - 0.10f * a
                             scaleX = s; scaleY = s
                             alpha = 1f - 0.55f * a
-                            rotationY = off * 10f
-                            cameraDistance = 14f * density.density
                         }
                     ) {
                         HomePage(
@@ -326,9 +322,11 @@ private fun HomePage(
         settle.snapTo(0.95f)
         settle.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 260f))
     }
-    val wobble by rememberInfiniteTransition(label = "wobble").animateFloat(
-        -1.6f, 1.6f, infiniteRepeatable(tween(140, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "wobbleAngle",
-    )
+    val wobbleAnim = remember { Animatable(0f) }
+    LaunchedEffect(dragKey != null) {
+        if (dragKey != null) while (true) { wobbleAnim.animateTo(1.6f, tween(140)); wobbleAnim.animateTo(-1.6f, tween(140)) }
+        else wobbleAnim.snapTo(0f)
+    }
 
     Box(
         Modifier.fillMaxSize().pointerInput(page) {
@@ -405,7 +403,7 @@ private fun HomePage(
                             .graphicsLayer {
                                 alpha = if (isDragged) 0f else 1f
                                 scaleX = press; scaleY = press
-                                rotationZ = if (dragKey != null && !isDragged && item.kind != Kind.WIDGET) wobble * (if (p.col % 2 == 0) 1f else -1f) else 0f
+                                rotationZ = if (dragKey != null && !isDragged && item.kind != Kind.WIDGET) wobbleAnim.value * (if (p.col % 2 == 0) 1f else -1f) else 0f
                             }
                             .itemGestures(
                                 key = item.key,

@@ -118,8 +118,7 @@ fun AppDrawer(
         store.launches.entries.sortedByDescending { it.value }.mapNotNull { store.byKey[it.key] }.take(GRID_COLS)
     }
     val night = LocalGlass.current.night
-    val real = LocalWall.current.style != WallStyle.SYSTEM
-
+    
     Box(
         Modifier
             .fillMaxSize()
@@ -129,14 +128,17 @@ fun AppDrawer(
                 translationY = (1f - p) * size.height * 0.18f
             }
             .blockTouches()
-            .background(
-                when {
-                    night -> Color(0xB30A0C12)
-                    real -> Color(0x40000000)
-                    else -> Color(0x9918202A)
-                }
-            )
     ) {
+        // Frosted backdrop from the pre-blurred wallpaper: cheap, no live blur.
+        val imgs = WallEngine.images
+        val wall = LocalWall.current
+        if (imgs != null) {
+            androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
+                drawImage(imgs.frostImage, dstSize = androidx.compose.ui.unit.IntSize(wall.screen.width, wall.screen.height),
+                    filterQuality = androidx.compose.ui.graphics.FilterQuality.Low)
+            }
+        }
+        Box(Modifier.matchParentSize().background(if (night) Color(0xB30A0C12) else if (imgs != null) Color(0x55000000) else Color(0xB3141821)))
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
             // Header: drag down here to pull the drawer away.
             Column(
@@ -359,6 +361,21 @@ fun CustomizePanel(store: LauncherStore, page: Int, onClose: () -> Unit, onGoToP
                 Spacer(Modifier.height(14.dp))
 
                 PanelLabel("Wallpaper")
+                val scope = rememberCoroutineScope()
+                val wallCtx = LocalWall.current
+                val pickPhoto = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+                ) { uri ->
+                    if (uri != null) scope.launch {
+                        if (WallEngine.importPhoto(ctx, uri, wallCtx.screen.width, wallCtx.screen.height)) {
+                            store.setWallStyle(WallStyle.PHOTO)
+                            WallEngine.prepare(ctx, WallStyle.PHOTO, wallCtx.screen.width, wallCtx.screen.height)
+                        }
+                    }
+                }
+                val askRead = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+                ) { scope.launch { WallEngine.refreshSystem(); WallEngine.prepare(ctx, WallStyle.SYSTEM, wallCtx.screen.width, wallCtx.screen.height) } }
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     WallStyle.entries.forEach { w ->
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -367,24 +384,36 @@ fun CustomizePanel(store: LauncherStore, page: Int, onClose: () -> Unit, onGoToP
                                     .size(50.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (w == WallStyle.SYSTEM) Brush.linearGradient(listOf(Color(0xFF555A66), Color(0xFF22252C)))
-                                        else Brush.linearGradient(listOf(w.blobs[0], w.blobs[2], w.base[0]))
+                                        when (w) {
+                                            WallStyle.SYSTEM -> Brush.linearGradient(listOf(WallEngine.systemTint ?: Color(0xFF555A66), Color(0xFF22252C)))
+                                            WallStyle.PHOTO -> Brush.linearGradient(listOf(Color(0xFF8A8F9C), Color(0xFF3A3F4A)))
+                                            else -> Brush.linearGradient(listOf(w.blobs[0], w.blobs[2], w.base[0]))
+                                        }
                                     )
                                     .border(if (store.wall == w) 3.dp else 1.dp, Color.White.copy(alpha = if (store.wall == w) 1f else 0.3f), CircleShape)
-                                    .clickable { store.setWallStyle(w) }
+                                    .clickable {
+                                        if (w == WallStyle.PHOTO) pickPhoto.launch(
+                                            androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        ) else store.setWallStyle(w)
+                                    }
                             )
-                            Text(w.label, color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                            Text(if (w == WallStyle.SYSTEM) "Phone" else w.label, color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
                         }
                     }
                 }
                 if (store.wall == WallStyle.SYSTEM) {
                     Text(
-                        "Glass is tinted, not blurred, over your own wallpaper. Pick a Lumen wallpaper for true frosted glass.",
-                        color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp),
+                        when {
+                            WallEngine.systemIsLive -> "Your video wallpaper plays behind everything. Glass is tinted to match it."
+                            WallEngine.images != null -> "Using your phone's wallpaper with true frosted glass."
+                            else -> "Using your phone's wallpaper. Allow access to let glass blur it for real."
+                        },
+                        color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
                     )
-                    Pill("Change system wallpaper") { AppActions.pickWallpaper(ctx) }
+                    if (!WallEngine.systemIsLive && WallEngine.images == null) Pill("Allow access") {
+                        askRead.launch(if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_IMAGES else android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                    }
                 }
-                ToggleRow("Moving wallpaper", store.motion) { store.updateMotion(it) }
 
                 PanelLabel("Glass")
                 LiquidSegments(GlassStyle.entries.map { it.label }, store.glass.ordinal) { store.setGlassStyle(GlassStyle.entries[it]) }

@@ -60,15 +60,16 @@ import kotlin.math.sin
 // ---------------------------------------------------------------------------
 
 enum class WallStyle(val label: String, val base: List<Color>, val blobs: List<Color>) {
-    SYSTEM("Yours", emptyList(), emptyList()),
+    SYSTEM("System", emptyList(), emptyList()),
+    PHOTO("Photo", emptyList(), emptyList()),
     NEON(
         "Neon",
-        listOf(Color(0xFF05040D), Color(0xFF0C0A22)),
-        listOf(Color(0xFFFF2BD6), Color(0xFF00E5FF), Color(0xFF7B5CFF), Color(0xFFB6FF3B)),
+        listOf(Color(0xFF1A0B3D), Color(0xFF3A0F52)),
+        listOf(Color(0xFFFF2BD6), Color(0xFF00E5FF), Color(0xFF7B5CFF), Color(0xFFFFB03B)),
     ),
     AURORA(
         "Aurora",
-        listOf(Color(0xFF020B12), Color(0xFF071A2A)),
+        listOf(Color(0xFF04213A), Color(0xFF0B3B4F)),
         listOf(Color(0xFF00FFA3), Color(0xFF00B3FF), Color(0xFF9D4DFF), Color(0xFF00FFE0)),
     ),
     DAWN(
@@ -104,7 +105,7 @@ val LocalWall = compositionLocalOf { WallSpec(WallStyle.DAWN, false, WallpaperCl
 
 /** Draws the wallpaper in screen coordinates, shifted so [origin] (in root px) lands at 0,0. */
 fun DrawScope.drawWallpaper(spec: WallSpec, origin: Offset) {
-    if (spec.style == WallStyle.SYSTEM) return
+    if (spec.style == WallStyle.SYSTEM || spec.style == WallStyle.PHOTO || spec.style.base.isEmpty()) return
     val w = maxOf(spec.screen.width.toFloat(), size.width)
     val h = maxOf(spec.screen.height.toFloat(), size.height)
     val t = spec.clock.time
@@ -116,7 +117,7 @@ fun DrawScope.drawWallpaper(spec: WallSpec, origin: Offset) {
             val cx = w * (0.5f + 0.40f * sin(t * 0.11f * (1 + i * 0.3f) + ph)) + px * (0.4f + i * 0.2f)
             val cy = h * (0.5f + 0.38f * cos(t * 0.085f * (1 + i * 0.2f) + ph * 1.3f))
             val r = w * (0.58f + 0.12f * sin(t * 0.13f + i))
-            val a = if (spec.style == WallStyle.NEON || spec.style == WallStyle.AURORA) 0.62f else 0.85f
+            val a = 0.9f
             drawCircle(
                 Brush.radialGradient(listOf(c.copy(alpha = a), c.copy(alpha = 0f)), center = Offset(cx, cy), radius = r * if (a < 0.8f) 0.8f else 1f),
                 radius = r,
@@ -160,7 +161,7 @@ object DeviceTilt {
 
 /** Approximate wallpaper colour at a screen point, so glass can pick up the hue behind it. */
 fun wallColorAt(spec: WallSpec, p: Offset): Color {
-    if (spec.style == WallStyle.SYSTEM || spec.screen.width == 0) return Color.White
+    if (spec.style.base.isEmpty() || spec.screen.width == 0) return Color.White
     val w = spec.screen.width.toFloat(); val h = spec.screen.height.toFloat()
     val t = spec.clock.time; val px = spec.clock.parallax
     val k = (p.y / h).coerceIn(0f, 1f)
@@ -243,7 +244,7 @@ fun GlassBox(
     val boxSize = remember { mutableStateOf(IntSize.Zero) }
     val blurPx = with(density) { blur.toPx() } * g.style.blur
     val cornerPx = corner?.let { with(density) { it.toPx() } }
-    val real = wall.style != WallStyle.SYSTEM
+    val real = WallEngine.images != null
     val base = if (g.night) Color(0xFF0E1230) else Color.White
     val fill = when {
         real -> g.style.realFill + if (g.night) 0.06f else 0f
@@ -281,38 +282,38 @@ fun GlassBox(
             }
             .clip(shape)
     ) {
-        if (real) {
-            Canvas(
-                Modifier
-                    .matchParentSize()
-                    .graphicsLayer {
-                        clip = true
-                        renderEffect = when {
-                            shader != null && Build.VERSION.SDK_INT >= 33 -> {
-                                val w = size.width; val h = size.height
-                                shader.setFloatUniform("size", w, h)
-                                shader.setFloatUniform("radius", (cornerPx ?: (minOf(w, h) * 0.3f)).coerceAtMost(minOf(w, h) / 2f))
-                                shader.setFloatUniform("depth", minOf(w, h) * 0.16f)
-                                shader.setFloatUniform("chroma", 0.22f)
-                                val lens = android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content")
-                                val effect = if (blurPx > 0.5f) android.graphics.RenderEffect.createChainEffect(
-                                    lens, android.graphics.RenderEffect.createBlurEffect(blurPx, blurPx, android.graphics.Shader.TileMode.CLAMP)
-                                ) else lens
-                                effect.asComposeRenderEffect()
-                            }
-                            Build.VERSION.SDK_INT >= 31 && blurPx > 0f -> BlurEffect(blurPx, blurPx, TileMode.Clamp)
-                            else -> null
-                        }
+        val imgs = WallEngine.images
+        if (real && imgs != null) {
+            Canvas(Modifier.matchParentSize()) {
+                val o = origin.value
+                val sw = wall.screen.width; val sh = wall.screen.height
+                if (shader != null && Build.VERSION.SDK_INT >= 33) {
+                    val w = size.width; val h = size.height
+                    val m = android.graphics.Matrix().apply { setScale(2f, 2f); postTranslate(-o.x, -o.y) }
+                    val bs = android.graphics.BitmapShader(imgs.soft, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
+                    bs.setLocalMatrix(m)
+                    shader.setInputShader("content", bs)
+                    shader.setFloatUniform("size", w, h)
+                    shader.setFloatUniform("radius", (cornerPx ?: (minOf(w, h) * 0.3f)).coerceAtMost(minOf(w, h) / 2f))
+                    shader.setFloatUniform("depth", minOf(w, h) * 0.16f)
+                    shader.setFloatUniform("chroma", 0.22f)
+                    drawRect(androidx.compose.ui.graphics.ShaderBrush(shader))
+                } else {
+                    val image = if (blur < 10.dp) imgs.softImage else imgs.frostImage
+                    translate(-o.x, -o.y) {
+                        drawImage(image, dstSize = IntSize(sw, sh), filterQuality = androidx.compose.ui.graphics.FilterQuality.Low)
                     }
-            ) { drawWallpaper(wall, origin.value) }
+                }
+            }
         }
         Box(
             Modifier
                 .matchParentSize()
                 .drawWithContent {
                     // Clear tint that borrows the hue of whatever sits behind the glass.
-                    val behind = wallColorAt(wall, origin.value + Offset(size.width / 2f, size.height / 2f))
-                    val tint = if (real) androidx.compose.ui.graphics.lerp(base, behind, 0.35f) else base
+                    val center = origin.value + Offset(size.width / 2f, size.height / 2f)
+                    val behind = WallEngine.colorAt(center) ?: WallEngine.systemTint ?: wallColorAt(wall, center)
+                    val tint = androidx.compose.ui.graphics.lerp(base, behind, if (real) 0.35f else 0.25f)
                     drawRect(Brush.verticalGradient(listOf(tint.copy(alpha = (fill + 0.06f).coerceAtMost(1f)), tint.copy(alpha = fill))))
                     drawContent()
                     val outline = shape.createOutline(size, layoutDirection, this)
