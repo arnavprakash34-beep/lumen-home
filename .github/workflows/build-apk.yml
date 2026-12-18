@@ -74,7 +74,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p screens
-          { echo "emulator outcome: ${{ steps.emu.outcome }}"; ls -la screens; ls -la; ls -la /dev/kvm; } > screens/diag.txt 2>&1 || true
+          mkdir -p out
+          sudo cp -r screens/. out/ 2>/dev/null || true
+          sudo cp screens-run.log out/ 2>/dev/null || true
+          sudo chown -R "$(id -u):$(id -g)" out || true
+          { echo "emulator outcome: ${{ steps.emu.outcome }}"; ls -la screens out .; } > out/diag.txt 2>&1 || true
           gh release delete screens -y --cleanup-tag || true
-          gh release create screens screens/* --prerelease --title "Emulator screenshots" --notes "From ${{ github.sha }}"
+          gh release create screens --prerelease --title "Emulator screenshots" --notes "From ${{ github.sha }}" || true
+          for f in out/*; do gh release upload screens "$f" --clobber || true; done
