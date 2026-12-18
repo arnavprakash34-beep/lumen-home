@@ -50,12 +50,12 @@ import java.time.format.DateTimeFormatter
  * soft shadow underneath, so the numbers read as clear glass shapes.
  */
 @Composable
-fun GlassText(text: String, size: TextUnit, modifier: Modifier = Modifier, weight: FontWeight = FontWeight.SemiBold) {
+fun GlassText(text: String, textSize: TextUnit, modifier: Modifier = Modifier, weight: FontWeight = FontWeight.SemiBold) {
     val wall = LocalWall.current
     val density = LocalDensity.current
     val origin = remember { mutableStateOf(Offset.Zero) }
     val imgs = WallEngine.images
-    val style = TextStyle(fontSize = size, fontWeight = weight, letterSpacing = (-0.04f * size.value).sp, lineHeight = size * 1.0f)
+    val style = TextStyle(fontSize = textSize, fontWeight = weight, letterSpacing = (-0.04f * textSize.value).sp, lineHeight = textSize * 1.0f)
     val rimPx = with(density) { 1.6.dp.toPx() }
 
     Box(modifier.onGloballyPositioned { origin.value = it.positionInRoot() }) {
