@@ -87,7 +87,15 @@ fun GlassText(text: String, textSize: TextUnit, modifier: Modifier = Modifier, w
                             )
                         }
                         val behind = WallEngine.colorAt(origin.value + Offset(size.width / 2f, size.height / 2f)) ?: Color.White
-                        drawRect(androidx.compose.ui.graphics.lerp(Color.White, behind, 0.35f).copy(alpha = 0.10f), blendMode = BlendMode.SrcAtop)
+                        drawRect(androidx.compose.ui.graphics.lerp(Color.White, behind, 0.3f).copy(alpha = 0.22f), blendMode = BlendMode.SrcAtop)
+                        // Thickness: light catches the top of each glyph, the lower part sits in shade.
+                        drawRect(
+                            Brush.verticalGradient(
+                                0f to Color.White.copy(alpha = 0.30f), 0.35f to Color.Transparent,
+                                0.75f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.22f),
+                            ),
+                            blendMode = BlendMode.SrcAtop,
+                        )
                     }
                     drawRect(
                         Brush.radialGradient(listOf(Color.White.copy(alpha = 0.26f), Color.Transparent),
