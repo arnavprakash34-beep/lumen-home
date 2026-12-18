@@ -328,7 +328,7 @@ private fun TallRow(text: String, fs: TextUnit, squeeze: Float) {
                             androidx.compose.animation.fadeOut()) using androidx.compose.animation.SizeTransform(clip = false)
                 },
                 label = "tall$i",
-            ) { c -> GlassText(c.toString(), fs, weight = FontWeight.Light, squeeze = squeeze, family = Condensed) }
+            ) { c -> GlassText(c.toString(), fs, weight = FontWeight.Normal, squeeze = squeeze, family = Condensed) }
         }
     }
 }

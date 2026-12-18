@@ -143,15 +143,17 @@ fun AppDrawer(
             // Header: drag down here to pull the drawer away.
             Column(
                 Modifier.fillMaxWidth().pointerInput(Unit) {
-                    val vt = VelocityTracker()
+                    var prog = 1f
+                    var lastDy = 0f
                     detectVerticalDragGestures(
-                        onDragStart = { vt.resetTracking() },
-                        onDragEnd = { onSettle(vt.calculateVelocity().y) },
+                        onDragStart = { prog = progress.value; lastDy = 0f },
+                        onDragEnd = { onSettle(if (lastDy > 2f || prog < 0.6f) 2000f else -2000f) },
                         onDragCancel = { onSettle(0f) },
                     ) { change, dy ->
-                        vt.addPosition(change.uptimeMillis, change.position)
-                        val next = (progress.value - dy / (size.height * 8f).coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        scope.launch { progress.snapTo(next) }
+                        lastDy = dy
+                        prog = (prog - dy / 900f).coerceIn(0f, 1f)
+                        val p = prog
+                        scope.launch { progress.snapTo(p) }
                         change.consume()
                     }
                 }

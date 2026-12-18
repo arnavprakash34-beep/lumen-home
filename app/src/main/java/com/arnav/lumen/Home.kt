@@ -209,21 +209,29 @@ fun LauncherRoot(store: LauncherStore, homePresses: SharedFlow<Unit>) {
                     .navigationBarsPadding()
                     .pointerInput(dragging) {
                         if (dragging) return@pointerInput
-                        val vt = VelocityTracker()
+                        var prog = 0f
                         var pull = 0f
+                        var lastDy = 0f
                         detectVerticalDragGestures(
-                            onDragStart = { vt.resetTracking(); pull = 0f; android.util.Log.d("Lumen", "home drag start") },
+                            onDragStart = { prog = drawer.value; pull = 0f; lastDy = 0f },
                             onDragEnd = {
-                                val v = vt.calculateVelocity().y
-                                android.util.Log.d("Lumen", "home drag end v=$v drawer=${drawer.value} pull=$pull")
-                                if (drawer.value > 0f) settleDrawer(v) else if (pull > 140f) openDrawer(true)
+                                android.util.Log.d("Lumen", "home drag end prog=$prog pull=$pull lastDy=$lastDy")
+                                when {
+                                    prog > 0f -> scope.launch {
+                                        // Open if moving up at the end or past a quarter; otherwise close.
+                                        val open = lastDy < -2f || (lastDy <= 2f && prog > 0.25f)
+                                        drawer.animateTo(if (open) 1f else 0f, DrawerSpring)
+                                    }
+                                    pull > 140f -> openDrawer(true)
+                                }
                             },
-                            onDragCancel = { settleDrawer(0f) },
+                            onDragCancel = { scope.launch { drawer.animateTo(if (prog > 0.5f) 1f else 0f, DrawerSpring) } },
                         ) { change, dy ->
-                            vt.addPosition(change.uptimeMillis, change.position)
-                            if (dy < 0f || drawer.value > 0f) {
-                                val next = (drawer.value - dy / size.height * 1.3f).coerceIn(0f, 1f)
-                                scope.launch { drawer.snapTo(next) }
+                            lastDy = dy
+                            if (dy < 0f || prog > 0f) {
+                                prog = (prog - dy / size.height * 1.4f).coerceIn(0f, 1f)
+                                val p = prog
+                                scope.launch { drawer.snapTo(p) }
                             } else pull += dy
                             change.consume()
                         }
