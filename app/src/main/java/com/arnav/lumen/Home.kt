@@ -117,6 +117,7 @@ fun LauncherRoot(store: LauncherStore, homePresses: SharedFlow<Unit>) {
     var searchFirst by remember { mutableStateOf(false) }
     var editOpen by remember { mutableStateOf(false) }
     var folder by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var folderFrom by remember { mutableStateOf(Offset.Unspecified) }
     var dragging by remember { mutableStateOf(false) }
     var screen by remember { mutableStateOf(IntSize.Zero) }
     val pager = rememberPagerState(pageCount = { store.pages.size })
@@ -250,7 +251,7 @@ fun LauncherRoot(store: LauncherStore, homePresses: SharedFlow<Unit>) {
                             page = page,
                             onLaunch = launch,
                             onCustomize = { editOpen = true },
-                            onOpenFolder = { key -> folder = page to key },
+                            onOpenFolder = { key, at -> folderFrom = at; folder = page to key },
                             onDragging = { dragging = it },
                         )
                     }
@@ -273,7 +274,7 @@ fun LauncherRoot(store: LauncherStore, homePresses: SharedFlow<Unit>) {
             }
 
             folder?.let { (page, key) ->
-                FolderOverlay(store, page, key, onLaunch = launch, onClose = { folder = null })
+                FolderOverlay(store, page, key, from = folderFrom, screen = screen, onLaunch = launch, onClose = { folder = null })
             }
 
             AnimatedVisibility(
@@ -302,7 +303,7 @@ private fun HomePage(
     page: Int,
     onLaunch: Launcher,
     onCustomize: () -> Unit,
-    onOpenFolder: (String) -> Unit,
+    onOpenFolder: (String, Offset) -> Unit,
     onDragging: (Boolean) -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -412,7 +413,7 @@ private fun HomePage(
                                 onTap = {
                                     when (item.kind) {
                                         Kind.APP -> store.byKey[item.key]?.let { onLaunch(it, bounds) }
-                                        Kind.FOLDER -> onOpenFolder(item.key)
+                                        Kind.FOLDER -> onOpenFolder(item.key, bounds.center)
                                         Kind.WIDGET -> Unit
                                     }
                                 },
@@ -453,7 +454,7 @@ private fun HomePage(
                                     }
                                 }
                                 Kind.FOLDER -> {
-                                    MenuRow("Open") { onOpenFolder(item.key); dismiss() }
+                                    MenuRow("Open") { onOpenFolder(item.key, bounds.center); dismiss() }
                                     MenuRow("Move to next page") { store.moveToPage(page, item.key, page + 1); dismiss() }
                                     MenuRow("Remove folder") { store.remove(page, item.key); dismiss() }
                                 }

@@ -23,8 +23,8 @@ jobs:
       - name: Build debug APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug 2>&1 | tee build.log
-          cp app/build/outputs/apk/debug/app-debug.apk LumenHome.apk
+          ./gradlew assembleRelease 2>&1 | tee build.log
+          cp app/build/outputs/apk/release/app-release.apk LumenHome.apk
 
       - name: Publish build errors on failure
         if: failure()

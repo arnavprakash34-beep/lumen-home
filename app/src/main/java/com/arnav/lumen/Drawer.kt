@@ -49,9 +49,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -96,6 +98,9 @@ fun AppDrawer(
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
     var query by remember { mutableStateOf("") }
+    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val scrolled by remember { androidx.compose.runtime.derivedStateOf { gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 24 } }
+    val shrink by androidx.compose.animation.core.animateFloatAsState(if (scrolled) 1f else 0f, spring(dampingRatio = 0.7f, stiffness = 380f), label = "shrink")
     BackHandler { onClose() }
 
     LaunchedEffect(focusSearch) {
@@ -153,7 +158,10 @@ fun AppDrawer(
                     Box(Modifier.width(38.dp).height(4.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.55f)))
                 }
                 GlassBox(
-                    Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(52.dp),
+                    Modifier
+                        .padding(horizontal = 16.dp)
+                        .graphicsLayer { val k = 1f - 0.14f * shrink; scaleX = k; scaleY = k; translationY = -shrink * 6f }
+                        .fillMaxWidth().height(52.dp),
                     RoundedCornerShape(26.dp),
                     blur = 8.dp,
                     refract = true,
@@ -179,10 +187,21 @@ fun AppDrawer(
             }
 
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Fixed(GRID_COLS),
                 contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 18.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        // Soft fade at the edges instead of a hard cut.
+                        drawRect(
+                            Brush.verticalGradient(0f to Color.Transparent, 0.05f to Color.Black, 0.92f to Color.Black, 1f to Color.Transparent),
+                            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+                        )
+                    },
             ) {
                 if (query.isBlank() && frequent.isNotEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("Frequently used") }
@@ -253,26 +272,29 @@ private fun SectionLabel(text: String) {
 // ---------------------------------------------------------------------------
 
 @Composable
-fun FolderOverlay(store: LauncherStore, page: Int, folderKey: String, onLaunch: Launcher, onClose: () -> Unit) {
+fun FolderOverlay(store: LauncherStore, page: Int, folderKey: String, from: Offset, screen: androidx.compose.ui.unit.IntSize, onLaunch: Launcher, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val folder = store.pages.getOrNull(page)?.firstOrNull { it.key == folderKey && it.kind == Kind.FOLDER }
     if (folder == null) { LaunchedEffect(Unit) { onClose() }; return }
     val apps = folder.children.mapNotNull { store.byKey[it] }
     var name by remember(folderKey) { mutableStateOf(folder.title.ifBlank { "Folder" }) }
     val pop = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { pop.animateTo(1f, spring(dampingRatio = 0.7f, stiffness = 420f)) }
+    LaunchedEffect(Unit) { pop.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 300f)) }
+    val origin = if (from.isSpecified && screen.width > 0)
+        androidx.compose.ui.graphics.TransformOrigin(from.x / screen.width, from.y / screen.height)
+    else androidx.compose.ui.graphics.TransformOrigin.Center
     BackHandler { onClose() }
 
     Box(
         Modifier.fillMaxSize()
-            .graphicsLayer { alpha = pop.value }
+            .graphicsLayer { alpha = pop.value.coerceIn(0f, 1f) }
             .background(Color.Black.copy(alpha = 0.25f))
             .pointerInput(Unit) { detectTapGestures { onClose() } },
         contentAlignment = Alignment.Center,
     ) {
         GlassBox(
             Modifier
-                .graphicsLayer { val s = 0.8f + 0.2f * pop.value; scaleX = s; scaleY = s }
+                .graphicsLayer { val s = 0.15f + 0.85f * pop.value; scaleX = s; scaleY = s; transformOrigin = origin }
                 .padding(horizontal = 28.dp)
                 .fillMaxWidth()
                 .pointerInput(Unit) { detectTapGestures { } },

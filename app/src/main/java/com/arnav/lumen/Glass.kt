@@ -152,6 +152,34 @@ val LabelStyle = TextStyle(
 // ---------------------------------------------------------------------------
 // Touch light: a soft glow follows the finger and glass rims catch it.
 // ---------------------------------------------------------------------------
+/** Device tilt in -1..1, smoothed; moves glass highlights as the phone moves. */
+object DeviceTilt {
+    var x by mutableFloatStateOf(0f)
+    var y by mutableFloatStateOf(0f)
+}
+
+/** Approximate wallpaper colour at a screen point, so glass can pick up the hue behind it. */
+fun wallColorAt(spec: WallSpec, p: Offset): Color {
+    if (spec.style == WallStyle.SYSTEM || spec.screen.width == 0) return Color.White
+    val w = spec.screen.width.toFloat(); val h = spec.screen.height.toFloat()
+    val t = spec.clock.time; val px = spec.clock.parallax
+    val k = (p.y / h).coerceIn(0f, 1f)
+    val a = spec.style.base[0]; val b = spec.style.base[1]
+    var r = a.red + (b.red - a.red) * k
+    var g = a.green + (b.green - a.green) * k
+    var bl = a.blue + (b.blue - a.blue) * k
+    spec.style.blobs.forEachIndexed { i, c ->
+        val ph = i * 1.7f
+        val cx = w * (0.5f + 0.40f * sin(t * 0.11f * (1 + i * 0.3f) + ph)) + px * (0.4f + i * 0.2f)
+        val cy = h * (0.5f + 0.38f * cos(t * 0.085f * (1 + i * 0.2f) + ph * 1.3f))
+        val rad = w * (0.58f + 0.12f * sin(t * 0.13f + i)) * 0.85f
+        val d = ((p - Offset(cx, cy)).getDistance() / rad).coerceIn(0f, 1f)
+        val wgt = (1f - d) * 0.6f
+        r += (c.red - r) * wgt; g += (c.green - g) * wgt; bl += (c.blue - bl) * wgt
+    }
+    return Color(r.coerceIn(0f, 1f), g.coerceIn(0f, 1f), bl.coerceIn(0f, 1f))
+}
+
 class TouchLight {
     var pos by mutableStateOf(Offset.Unspecified)
     var down by mutableStateOf(false)
@@ -281,16 +309,21 @@ fun GlassBox(
         Box(
             Modifier
                 .matchParentSize()
-                .background(Brush.verticalGradient(listOf(base.copy(alpha = (fill + 0.06f).coerceAtMost(1f)), base.copy(alpha = fill))))
                 .drawWithContent {
+                    // Clear tint that borrows the hue of whatever sits behind the glass.
+                    val behind = wallColorAt(wall, origin.value + Offset(size.width / 2f, size.height / 2f))
+                    val tint = if (real) androidx.compose.ui.graphics.lerp(base, behind, 0.35f) else base
+                    drawRect(Brush.verticalGradient(listOf(tint.copy(alpha = (fill + 0.06f).coerceAtMost(1f)), tint.copy(alpha = fill))))
                     drawContent()
                     val outline = shape.createOutline(size, layoutDirection, this)
                     val hair = 1.dp.toPx()
                     // Bright top-left specular.
+                    val lx = (0.10f - DeviceTilt.x * 0.45f).coerceIn(-0.2f, 1.2f)
+                    val ly = (0.0f - DeviceTilt.y * 0.35f).coerceIn(-0.3f, 0.8f)
                     drawRect(
                         Brush.radialGradient(
                             listOf(Color.White.copy(alpha = 0.26f), Color.Transparent),
-                            center = Offset(size.width * 0.08f, 0f),
+                            center = Offset(size.width * lx, size.height * ly),
                             radius = size.maxDimension * 0.55f,
                         )
                     )
@@ -302,7 +335,7 @@ fun GlassBox(
                         outline,
                         Brush.linearGradient(
                             listOf(Color.White.copy(alpha = 0.95f * rim + 0.2f), Color.White.copy(alpha = rim * 0.12f), Color.White.copy(alpha = rim * 0.5f)),
-                            start = Offset.Zero, end = Offset(size.width, size.height),
+                            start = Offset(size.width * lx, size.height * ly), end = Offset(size.width * (1f - lx), size.height * (1f - ly)),
                         ),
                         style = Stroke(hair),
                     )
