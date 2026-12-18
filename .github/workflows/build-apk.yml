@@ -75,6 +75,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p screens
-          { echo "emulator outcome: ${{ steps.emu.outcome }}"; ls -la screens; ls -la; ls /dev/kvm -la; } > screens/diag.txt 2>&1
+          { echo "emulator outcome: ${{ steps.emu.outcome }}"; ls -la screens; ls -la; ls -la /dev/kvm; } > screens/diag.txt 2>&1 || true
           gh release delete screens -y --cleanup-tag || true
           gh release create screens screens/* --prerelease --title "Emulator screenshots" --notes "From ${{ github.sha }}"
