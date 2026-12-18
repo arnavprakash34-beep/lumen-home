@@ -60,10 +60,8 @@ fun GlassText(text: String, textSize: TextUnit, modifier: Modifier = Modifier, w
     val imgs = WallEngine.images
     val style = TextStyle(
         fontSize = textSize, fontWeight = weight, fontFamily = family,
-        letterSpacing = (-0.04f * textSize.value * squeeze).sp, lineHeight = textSize * 0.86f,
+        letterSpacing = (-0.02f * textSize.value * squeeze).sp, lineHeight = textSize * 1.18f,
         textGeometricTransform = if (squeeze != 1f) androidx.compose.ui.text.style.TextGeometricTransform(scaleX = squeeze) else null,
-        lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
-            androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center, androidx.compose.ui.text.style.LineHeightStyle.Trim.Both),
     )
     val rimPx = with(density) { 1.6.dp.toPx() }
 
@@ -255,7 +253,7 @@ fun RollingGlassTime(text: String, textSize: TextUnit, weight: FontWeight, outli
                         (androidx.compose.animation.slideInVertically(androidx.compose.animation.core.spring(dampingRatio = 0.62f, stiffness = 260f)) { -it } +
                             androidx.compose.animation.fadeIn()) togetherWith
                             (androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.spring(stiffness = 260f)) { it } +
-                                androidx.compose.animation.fadeOut())
+                                androidx.compose.animation.fadeOut()) using androidx.compose.animation.SizeTransform(clip = false)
                     },
                     label = "digit$i",
                 ) { c -> GlassText(c.toString(), textSize, weight = weight, outline = outline) }
@@ -301,11 +299,12 @@ private fun TallGlassClock(hh: String, mm: String, stacked: Boolean, dateLine: @
             val density = LocalDensity.current
             val lines = if (stacked) 2 else 1
             val chars = if (stacked) 2 else 5
-            val fsDp = (maxHeight.value / lines) * 1.12f
+            // Size from the space available, leaving room so nothing is cut off.
+            val fsDp = (maxHeight.value / lines) / 1.22f
             val fs = with(density) { fsDp.dp.toSp() }
-            // Narrow the numerals so the row fits the width.
-            val squeeze = (maxWidth.value / (fsDp * 0.56f * chars)).coerceIn(0.28f, 1f)
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy((-fsDp * 0.12f).dp)) {
+            val glyphWidth = if (stacked) 0.58f * 2 else 0.58f * 4 + 0.3f
+            val squeeze = (maxWidth.value * 0.92f / (fsDp * glyphWidth)).coerceIn(0.3f, 1f)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 if (stacked) {
                     TallRow(hh, fs, squeeze); TallRow(mm, fs, squeeze)
                 } else TallRow("$hh:$mm", fs, squeeze)
@@ -324,7 +323,7 @@ private fun TallRow(text: String, fs: TextUnit, squeeze: Float) {
                     (androidx.compose.animation.slideInVertically(androidx.compose.animation.core.spring(dampingRatio = 0.7f, stiffness = 220f)) { -it / 3 } +
                         androidx.compose.animation.fadeIn()) togetherWith
                         (androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.spring(stiffness = 220f)) { it / 3 } +
-                            androidx.compose.animation.fadeOut())
+                            androidx.compose.animation.fadeOut()) using androidx.compose.animation.SizeTransform(clip = false)
                 },
                 label = "tall$i",
             ) { c -> GlassText(c.toString(), fs, weight = FontWeight.Light, squeeze = squeeze, family = Condensed) }

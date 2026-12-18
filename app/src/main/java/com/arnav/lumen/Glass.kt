@@ -307,9 +307,9 @@ fun GlassBox(
                     shader.setInputShader("content", bs)
                     shader.setFloatUniform("size", w, h)
                     shader.setFloatUniform("radius", (cornerPx ?: (minOf(w, h) * 0.3f)).coerceAtMost(minOf(w, h) / 2f))
-                    shader.setFloatUniform("depth", minOf(w, h) * 0.09f)
-                    shader.setFloatUniform("chroma", 0.2f)
-                    shader.setFloatUniform("magnify", 0.02f)
+                    shader.setFloatUniform("depth", minOf(minOf(w, h) * 0.06f, 9.dp.toPx()))
+                    shader.setFloatUniform("chroma", 0.12f)
+                    shader.setFloatUniform("magnify", 0f)
                     shader.setFloatUniform("light", -0.55f - DeviceTilt.x * 0.8f, -0.85f - DeviceTilt.y * 0.6f)
                     drawRect(androidx.compose.ui.graphics.ShaderBrush(shader))
                 } else {

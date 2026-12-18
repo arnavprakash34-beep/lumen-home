@@ -119,7 +119,7 @@ class LauncherStore(private val ctx: Context) {
         apps = list
         byKey = list.associateBy { it.key }
         if (!seeded && list.isNotEmpty()) seed(list)
-        if (pendingTallClock) { pendingTallClock = false; clockStyle = ClockStyle.TALL; resizeWidget(Widgets.CLOCK, 4, 4) }
+        if (pendingTallClock) { pendingTallClock = false; clockStyle = ClockStyle.TALL; resizeWidget(Widgets.CLOCK, 4, ROWS) }
     }
 
     fun isValid(item: HomeItem) = when (item.kind) {
@@ -138,9 +138,9 @@ class LauncherStore(private val ctx: Context) {
         }
         for (a in list) if (dockKeys.size < 4 && a.key !in dockKeys) dockKeys.add(a.key)
         val rest = list.filter { it.key !in dockKeys }.map { HomeItem(it.key) }
-        val p0 = listOf(Widgets.item(Widgets.CLOCK).copy(h = 4)) + rest.take(8)
-        val p1 = listOf(Widgets.item(Widgets.WEATHER), Widgets.item(Widgets.CALENDAR), Widgets.item(Widgets.MUSIC)) + rest.drop(8).take(8)
-        val r2 = rest.drop(16).take(21)
+        val p0 = listOf(Widgets.item(Widgets.CLOCK).copy(h = ROWS))
+        val p1 = listOf(Widgets.item(Widgets.WEATHER), Widgets.item(Widgets.CALENDAR), Widgets.item(Widgets.MUSIC)) + rest.take(8)
+        val r2 = rest.drop(8).take(21)
         val p2 = r2.mapIndexed { i, h -> if (i == 0) h.copy(w = 2, h = 2) else h }
         pages = listOf(p0, p1, p2).filter { it.isNotEmpty() }
         dock = dockKeys
@@ -240,6 +240,17 @@ class LauncherStore(private val ctx: Context) {
         return true
     }
 
+    /** Moves [key] into [targetKey]'s place; everything after it shifts along to make room. */
+    fun reflowTo(page: Int, key: String, targetKey: String) {
+        val ordered = pack(frozen(page)).first.sortedWith(compareBy({ it.row }, { it.col })).map { it.item }
+        val me = ordered.firstOrNull { it.key == key } ?: return
+        val rest = ordered.filter { it.key != key }.toMutableList()
+        val idx = rest.indexOfFirst { it.key == targetKey }.takeIf { it >= 0 } ?: return
+        rest.add(idx, me)
+        val next = rest.map { it.copy(col = -1, row = -1) }
+        if (fitsPage(next)) setPage(page, next)
+    }
+
     /** Resizes a widget; anything that no longer fits moves to the next page. */
     fun resizeWidget(key: String, w: Int, h: Int) {
         val page = pages.indexOfFirst { p -> p.any { it.key == key } }
@@ -310,7 +321,7 @@ class LauncherStore(private val ctx: Context) {
     fun setLabels(v: Boolean) { showLabels = v; save() }
     fun chooseClock(s: ClockStyle) {
         clockStyle = s
-        resizeWidget(Widgets.CLOCK, 4, if (s.tall) 4 else 2)
+        resizeWidget(Widgets.CLOCK, 4, if (s.tall) ROWS else 2)
         save()
     }
 
@@ -326,7 +337,7 @@ class LauncherStore(private val ctx: Context) {
     private fun save() {
         val o = JSONObject()
         o.put("seeded", seeded)
-        o.put("v", 5)
+        o.put("v", 6)
         o.put("pages", JSONArray().apply { pages.forEach { p -> put(JSONArray().apply { p.forEach { put(itemJson(it)) } }) } })
         o.put("dock", JSONArray().apply { dock.forEach { put(it) } })
         o.put("stickers", JSONArray().apply {
@@ -381,7 +392,7 @@ class LauncherStore(private val ctx: Context) {
             wall = runCatching { WallStyle.valueOf(o.optString("wall")) }.getOrDefault(WallStyle.SYSTEM)
             motion = o.optBoolean("motion", false)
             if (o.optInt("v", 2) < 4) { wall = WallStyle.SYSTEM; motion = false }
-            if (o.optInt("v", 2) < 5) pendingTallClock = true
+            if (o.optInt("v", 2) < 6) pendingTallClock = true
             adaptiveTint = o.optBoolean("adaptive", true)
             showLabels = o.optBoolean("labels", true)
             clockStyle = runCatching { ClockStyle.valueOf(o.optString("clock")) }.getOrDefault(ClockStyle.TALL)

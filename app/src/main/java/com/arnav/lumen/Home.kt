@@ -385,6 +385,20 @@ private fun HomePage(
                 onDragging(false)
             }
 
+            // Rest over another item briefly and the page reflows to make room (like before), but calmly.
+            LaunchedEffect(dropCell, folderTarget) {
+                val k = dragKey ?: return@LaunchedEffect
+                val cell = dropCell ?: return@LaunchedEffect
+                if (folderTarget != null) return@LaunchedEffect
+                kotlinx.coroutines.delay(280)
+                val me = itemsNow.firstOrNull { it.key == k } ?: return@LaunchedEffect
+                val (c, r) = cell
+                val hit = placedNow.firstOrNull { o ->
+                    o.item.key != k && o.col < c + me.w && c < o.col + o.item.w && o.row < r + me.h && r < o.row + o.item.h
+                }
+                if (hit != null && !(hit.item.w == me.w && hit.item.h == me.h && me.w > 1)) store.reflowTo(page, k, hit.item.key)
+            }
+
             // Where the item will land.
             val landing = dropCell
             val draggedItem = dragKey?.let { k -> items.firstOrNull { it.key == k } }
