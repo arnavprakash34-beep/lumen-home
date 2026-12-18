@@ -78,9 +78,9 @@ private val Dim = Color.White.copy(alpha = 0.68f)
 private val NeonText = Brush.linearGradient(listOf(Color.White, Color(0xFFD7C9FF), Color(0xFF8BEFFF)))
 
 @Composable
-fun WidgetView(key: String, modifier: Modifier = Modifier) {
+fun WidgetView(key: String, modifier: Modifier = Modifier, clock: ClockStyle = ClockStyle.BOLD) {
     when (key) {
-        Widgets.CLOCK -> GlassClockWidget(modifier)
+        Widgets.CLOCK -> GlassClockWidget(modifier, clock)
         Widgets.WEATHER -> WeatherWidget(modifier)
         Widgets.CALENDAR -> CalendarWidget(modifier)
         Widgets.MUSIC -> MusicWidget(modifier)

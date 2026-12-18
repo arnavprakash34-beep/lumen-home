@@ -104,6 +104,7 @@ class LauncherStore(private val ctx: Context) {
     var motion by mutableStateOf(false); private set
     var adaptiveTint by mutableStateOf(true); private set
     var showLabels by mutableStateOf(true); private set
+    var clockStyle by mutableStateOf(ClockStyle.BOLD); private set
     var launches by mutableStateOf<Map<String, Int>>(emptyMap()); private set
     var resumeTick by mutableIntStateOf(0)
 
@@ -264,6 +265,7 @@ class LauncherStore(private val ctx: Context) {
     fun updateMotion(v: Boolean) { motion = v; save() }
     fun setAdaptive(v: Boolean) { adaptiveTint = v; save() }
     fun setLabels(v: Boolean) { showLabels = v; save() }
+    fun chooseClock(s: ClockStyle) { clockStyle = s; save() }
 
     fun recordLaunch(key: String) {
         launches = launches + (key to ((launches[key] ?: 0) + 1)); save()
@@ -291,6 +293,7 @@ class LauncherStore(private val ctx: Context) {
         o.put("motion", motion)
         o.put("adaptive", adaptiveTint)
         o.put("labels", showLabels)
+        o.put("clock", clockStyle.name)
         o.put("launches", JSONObject().apply { launches.forEach { (k, v) -> put(k, v) } })
         prefs.edit().putString("state_v2", o.toString()).apply()
     }
@@ -331,6 +334,7 @@ class LauncherStore(private val ctx: Context) {
             if (o.optInt("v", 2) < 4) { wall = WallStyle.SYSTEM; motion = false }
             adaptiveTint = o.optBoolean("adaptive", true)
             showLabels = o.optBoolean("labels", true)
+            clockStyle = runCatching { ClockStyle.valueOf(o.optString("clock")) }.getOrDefault(ClockStyle.BOLD)
             o.optJSONObject("launches")?.let { l -> launches = l.keys().asSequence().associateWith { l.getInt(it) } }
         } catch (_: Exception) {
             seeded = false

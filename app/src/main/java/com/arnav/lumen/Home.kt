@@ -503,7 +503,7 @@ private fun ItemContent(store: LauncherStore, item: HomeItem, cellW: Dp, cellH: 
     val unit = min(cellW.value, cellH.value * 0.8f)
     val small = (unit * 0.64f).coerceAtMost(64f).dp
     when (item.kind) {
-        Kind.WIDGET -> WidgetView(item.key)
+        Kind.WIDGET -> WidgetView(item.key, clock = store.clockStyle)
         Kind.APP -> {
             val app = store.byKey[item.key]
             if (app != null) {

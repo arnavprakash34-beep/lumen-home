@@ -415,6 +415,11 @@ fun CustomizePanel(store: LauncherStore, page: Int, onClose: () -> Unit, onGoToP
                     }
                 }
 
+                PanelLabel("Clock style")
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ClockStyle.entries.forEach { c -> Pill(c.label, selected = store.clockStyle == c) { store.chooseClock(c) } }
+                }
+
                 PanelLabel("Glass")
                 LiquidSegments(GlassStyle.entries.map { it.label }, store.glass.ordinal) { store.setGlassStyle(GlassStyle.entries[it]) }
                 ToggleRow("Darker at night", store.adaptiveTint) { store.setAdaptive(it) }

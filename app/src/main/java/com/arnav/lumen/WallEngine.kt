@@ -37,6 +37,7 @@ object WallEngine {
         val soft: Bitmap,      // half size, light blur (glass lenses, glass text)
         val frost: Bitmap,     // quarter size, heavy blur (cards, drawer)
     ) {
+        val sharpAndroid: Bitmap = sharp.asAndroidBitmap()
         val softImage = soft.asImageBitmap()
         val frostImage = frost.asImageBitmap()
     }

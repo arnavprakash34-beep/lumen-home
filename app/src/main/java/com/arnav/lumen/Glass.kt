@@ -197,6 +197,8 @@ uniform float2 size;
 uniform float radius;
 uniform float depth;
 uniform float chroma;
+uniform float magnify;
+uniform float2 light;
 float sdRound(float2 p, float2 b, float r) {
     float2 q = abs(p) - b + r;
     return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
@@ -205,17 +207,23 @@ half4 main(float2 coord) {
     float2 c = size * 0.5;
     float2 p = coord - c;
     float d = sdRound(p, c, radius);
-    float edge = clamp(1.0 + d / (depth * 2.6), 0.0, 1.0);
-    edge = edge * edge * edge;
+    float band = depth * 2.4;
+    float t = clamp(-d / band, 0.0, 1.0);
+    float bend = pow(1.0 - t, 3.0);
     float2 e = float2(1.0, 0.0);
     float2 n = float2(sdRound(p + e.xy, c, radius) - sdRound(p - e.xy, c, radius),
                       sdRound(p + e.yx, c, radius) - sdRound(p - e.yx, c, radius));
     n = n / max(length(n), 0.0001);
-    float2 off = -n * edge * depth;
-    half4 g = content.eval(coord + off);
-    half4 r = content.eval(coord + off * (1.0 + chroma));
-    half4 b = content.eval(coord + off * (1.0 - chroma));
-    return half4(r.r, g.g, b.b, g.a);
+    float2 off = -n * bend * depth;
+    float2 q = c + p * (1.0 - magnify) + off;
+    half4 g = content.eval(q);
+    half4 r = content.eval(q + off * chroma);
+    half4 b = content.eval(q - off * chroma);
+    half3 col = half3(r.r, g.g, b.b);
+    float rim = pow(1.0 - t, 7.0);
+    float spec = pow(max(dot(n, normalize(light)), 0.0), 4.0) * rim;
+    col += half3(rim * 0.08 + spec * 0.65);
+    return half4(col, 1.0);
 }
 """
 
@@ -249,9 +257,9 @@ fun GlassBox(
     val fill = when {
         real -> g.style.realFill + if (g.night) 0.06f else 0f
         else -> g.style.fill + if (g.night) 0.14f else 0f
-    }.coerceAtMost(0.7f)
+    }.coerceAtMost(0.7f) * (if (refract) 0.35f else 0.75f)
     val rim = g.style.edge
-    val shader = remember { if (Build.VERSION.SDK_INT >= 33 && refract) RuntimeShader(REFRACT_AGSL) else null }
+    val shader = remember { if (Build.VERSION.SDK_INT >= 33) RuntimeShader(REFRACT_AGSL) else null }
 
     val tiltX = remember { Animatable(0f) }
     val tiltY = remember { Animatable(0f) }
@@ -289,14 +297,19 @@ fun GlassBox(
                 val sw = wall.screen.width; val sh = wall.screen.height
                 if (shader != null && Build.VERSION.SDK_INT >= 33) {
                     val w = size.width; val h = size.height
-                    val m = android.graphics.Matrix().apply { setScale(2f, 2f); postTranslate(-o.x, -o.y) }
-                    val bs = android.graphics.BitmapShader(imgs.soft, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
+                    // Lenses see a crisp wallpaper; cards and panels see the frosted one.
+                    val src = if (refract) imgs.sharpAndroid else if (blur < 10.dp) imgs.soft else imgs.frost
+                    val k = if (refract) 1f else if (blur < 10.dp) 2f else 4f
+                    val m = android.graphics.Matrix().apply { setScale(k, k); postTranslate(-o.x, -o.y) }
+                    val bs = android.graphics.BitmapShader(src, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
                     bs.setLocalMatrix(m)
                     shader.setInputShader("content", bs)
                     shader.setFloatUniform("size", w, h)
                     shader.setFloatUniform("radius", (cornerPx ?: (minOf(w, h) * 0.3f)).coerceAtMost(minOf(w, h) / 2f))
-                    shader.setFloatUniform("depth", minOf(w, h) * 0.16f)
-                    shader.setFloatUniform("chroma", 0.22f)
+                    shader.setFloatUniform("depth", minOf(w, h) * if (refract) 0.18f else 0.07f)
+                    shader.setFloatUniform("chroma", if (refract) 0.28f else 0.18f)
+                    shader.setFloatUniform("magnify", if (refract) 0.06f else 0.0f)
+                    shader.setFloatUniform("light", -0.55f - DeviceTilt.x * 0.8f, -0.85f - DeviceTilt.y * 0.6f)
                     drawRect(androidx.compose.ui.graphics.ShaderBrush(shader))
                 } else {
                     val image = if (blur < 10.dp) imgs.softImage else imgs.frostImage
