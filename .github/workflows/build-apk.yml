@@ -57,6 +57,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Screenshots on an emulator
+        id: emu
         continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -65,7 +66,7 @@ jobs:
           arch: x86_64
           profile: pixel_6
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash .github/screens.sh
+          script: bash .github/screens.sh > screens-run.log 2>&1 || true; mkdir -p screens; cp screens-run.log screens/ || true
 
       - name: Publish screenshots
         if: always()
@@ -73,6 +74,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ls screens || exit 0
+          mkdir -p screens
+          { echo "emulator outcome: ${{ steps.emu.outcome }}"; ls -la screens; ls -la; ls /dev/kvm -la; } > screens/diag.txt 2>&1
           gh release delete screens -y --cleanup-tag || true
           gh release create screens screens/* --prerelease --title "Emulator screenshots" --notes "From ${{ github.sha }}"
