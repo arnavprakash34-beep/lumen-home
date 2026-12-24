@@ -108,14 +108,21 @@ fun GlassText(text: String, textSize: TextUnit, modifier: Modifier = Modifier, w
         // Faint prism fringe and a bright rim.
         Text(text, style = style.copy(color = Color(0xFFFF3B8D).copy(alpha = 0.18f), drawStyle = Stroke(rimPx)), modifier = Modifier.offset(x = 0.8.dp))
         Text(text, style = style.copy(color = Color(0xFF3BD9FF).copy(alpha = 0.18f), drawStyle = Stroke(rimPx)), modifier = Modifier.offset(x = (-0.8).dp))
+        // Rim that catches the light; the bright spot travels around the digit as the phone tilts.
         Text(
             text,
-            style = style.copy(
-                brush = Brush.linearGradient(
-                    if (imgs == null) listOf(Color.White.copy(alpha = 0.95f), Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.75f))
-                    else listOf(Color.White.copy(alpha = 0.70f), Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.40f))),
-                drawStyle = Stroke(if (outline) rimPx * 2.2f else rimPx),
-            ),
+            style = style.copy(color = Color.White.copy(alpha = if (imgs == null) 0.75f else 0.35f), drawStyle = Stroke(if (outline) rimPx * 2.2f else rimPx)),
+            modifier = Modifier
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    val lx = size.width * (0.15f - DeviceTilt.x * 0.7f)
+                    val ly = size.height * (0.10f - DeviceTilt.y * 0.6f)
+                    // Glint where light enters, and a weaker one where it leaves on the far side.
+                    drawRect(Brush.radialGradient(listOf(Color.White, Color.Transparent), center = Offset(lx, ly), radius = size.maxDimension * 0.45f), blendMode = BlendMode.SrcAtop)
+                    drawRect(Brush.radialGradient(listOf(Color.White.copy(alpha = 0.55f), Color.Transparent),
+                        center = Offset(size.width - lx, size.height - ly), radius = size.maxDimension * 0.30f), blendMode = BlendMode.SrcAtop)
+                },
         )
     }
 }

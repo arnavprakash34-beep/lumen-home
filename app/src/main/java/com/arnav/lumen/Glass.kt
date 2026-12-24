@@ -220,9 +220,16 @@ half4 main(float2 coord) {
     half4 r = content.eval(q + off * chroma);
     half4 b = content.eval(q - off * chroma);
     half3 col = half3(r.r, g.g, b.b);
+    // Light bending: a bright glint where the rim faces the light, a softer one where
+    // the light leaves through the opposite rim, and a faint caustic just inside that edge.
+    float2 L = normalize(light);
     float rim = pow(1.0 - t, 7.0);
-    float spec = pow(max(dot(n, normalize(light)), 0.0), 4.0) * rim;
-    col += half3(rim * 0.08 + spec * 0.65);
+    float facing = dot(n, L);
+    float glint = pow(max(facing, 0.0), 5.0) * rim;
+    float exitGlint = pow(max(-facing, 0.0), 6.0) * rim * 0.45;
+    float inner = smoothstep(0.05, 0.25, t) * (1.0 - smoothstep(0.25, 0.6, t));
+    float caustic = pow(max(-facing, 0.0), 2.0) * inner * 0.14;
+    col += half3(rim * 0.06 + glint * 0.7 + exitGlint + caustic);
     return half4(col, 1.0);
 }
 """
